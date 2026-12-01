@@ -22,3 +22,6 @@ output/
 
 # 系统
 .DS_Store
+
+# 本地密钥
+.env

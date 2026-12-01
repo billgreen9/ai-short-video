@@ -86,6 +86,61 @@ def generate(
     return out_path
 
 
+def morph(
+    start_path: str,
+    end_path: str,
+    out_path: str,
+    duration: float = 5,
+    fps: int = 30,
+    size: str | None = None,
+) -> str:
+    """两张图之间做整段交叉过渡，返回本地路径。"""
+    width, height = parse_size(size)
+    duration = max(1.0, min(30.0, float(duration)))
+    fps = 24 if int(fps) == 24 else 30
+
+    scale = (
+        f"scale={width}:{height}:force_original_aspect_ratio=increase,"
+        f"crop={width}:{height},setsar=1,fps={fps}"
+    )
+    filter_complex = (
+        f"[0:v]{scale}[a];[1:v]{scale}[b];"
+        f"[a][b]xfade=transition=fade:duration={duration}:offset=0,format=yuv420p[v]"
+    )
+
+    cmd = [
+        config.FFMPEG_BIN,
+        "-y",
+        "-loop", "1",
+        "-i", start_path,
+        "-loop", "1",
+        "-i", end_path,
+        "-filter_complex", filter_complex,
+        "-map", "[v]",
+        "-t", f"{duration}",
+        "-r", str(fps),
+        "-c:v", "libx264",
+        "-preset", "medium",
+        "-crf", "20",
+        "-pix_fmt", "yuv420p",
+        "-movflags", "+faststart",
+        "-an",
+        out_path,
+    ]
+
+    try:
+        result = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=config.FFMPEG_TIMEOUT
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise ProviderError(f"ffmpeg 过渡合成超时（{config.FFMPEG_TIMEOUT}s）") from exc
+
+    if result.returncode != 0:
+        raise ProviderError(f"ffmpeg 过渡合成失败: {result.stderr[-500:]}")
+
+    return out_path
+
+
 def concat(
     clip_paths: list[str],
     out_path: str,

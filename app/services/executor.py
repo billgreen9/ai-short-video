@@ -8,7 +8,7 @@ import requests
 from .. import config
 from ..errors import ApiError
 from . import storage
-from .providers import ProviderError, image_qwen, video_ffmpeg
+from .providers import ProviderError, image_qwen, video_ark, video_ffmpeg, video_flux
 from .runs import resolve_run_inputs
 
 log = logging.getLogger(__name__)
@@ -68,10 +68,15 @@ def _run_image(run: dict, inputs: dict) -> tuple[dict, str]:
     work_dir = _work_dir(run["id"])
     out_path = os.path.join(work_dir, "image.png")
 
+    ref_urls = inputs.get("image")
+    if isinstance(ref_urls, str):
+        ref_urls = [ref_urls]
+    ref_urls = [url for url in (ref_urls or []) if url]
+
     ref_path = None
-    ref_url = inputs.get("image")
-    if ref_url:
-        ref_path = _download(ref_url, os.path.join(work_dir, "reference.png"))
+    if ref_urls:
+        # 本地 mflux 只支持 1 张参考图：多张时取第一张，其余仅记录数量
+        ref_path = _download(ref_urls[0], os.path.join(work_dir, "reference.png"))
 
     image_qwen.generate(prompt, size, out_path, ref_path=ref_path)
     meta = storage.probe_media(out_path)
@@ -86,50 +91,86 @@ def _run_image(run: dict, inputs: dict) -> tuple[dict, str]:
             "height": meta["height"],
             "prompt": prompt,
             "size": size,
+            "refs": len(ref_urls),
         },
         "qwen-image",
     )
 
 
 def _run_video(run: dict, inputs: dict) -> tuple[dict, str]:
-    image_url = inputs.get("image")
-    if not image_url:
-        raise ProviderError("缺少图片输入，请连接图片节点")
-
     params = run.get("params") or {}
-    motion = str(params.get("motion") or "zoom_in")
+    engine = str(params.get("engine") or "ffmpeg")
+    prompt = _compose_prompt(inputs.get("text"), run.get("prompt"))
+
+    image_url = inputs.get("image")
+    if isinstance(image_url, list):
+        image_url = next((url for url in image_url if url), None)
+
     duration = float(params.get("duration") or 5)
     fps = int(params.get("fps") or 30)
-    size = params.get("size")
+    size = str(params["size"]) if params.get("size") else None
 
     work_dir = _work_dir(run["id"])
-    source_path = os.path.join(work_dir, "source.png")
     out_path = os.path.join(work_dir, "video.mp4")
+    source_path = None
+    if image_url:
+        source_path = _download(image_url, os.path.join(work_dir, "source.png"))
 
-    _download(image_url, source_path)
-    video_ffmpeg.generate(
-        image_path=source_path,
-        out_path=out_path,
-        motion=motion,
-        duration=duration,
-        fps=fps,
-        size=str(size) if size else None,
-    )
+    if engine == "volcano":
+        if not prompt:
+            raise ProviderError("提示词为空，请填写提示词或连接文本节点")
+        video_ark.generate(
+            prompt=prompt,
+            image_path=source_path,
+            out_path=out_path,
+            duration=duration,
+            size=size,
+        )
+        provider = "ark"
+        extra = {"prompt": prompt}
+    elif engine == "flux":
+        if not prompt:
+            raise ProviderError("提示词为空，请填写提示词或连接文本节点")
+        video_flux.generate(
+            prompt=prompt,
+            source_path=source_path,
+            out_path=out_path,
+            size=size,
+            duration=duration,
+            fps=fps,
+            work_dir=work_dir,
+        )
+        provider = "flux"
+        extra = {"prompt": prompt}
+    else:
+        if not source_path:
+            raise ProviderError("ffmpeg 引擎需要图片输入，请连接图片节点或上传参考图")
+        motion = str(params.get("motion") or "zoom_in")
+        video_ffmpeg.generate(
+            image_path=source_path,
+            out_path=out_path,
+            motion=motion,
+            duration=duration,
+            fps=fps,
+            size=size,
+        )
+        provider = "ffmpeg"
+        extra = {"motion": motion}
+
     meta = storage.probe_media(out_path)
     uploaded = storage.upload_file(out_path)
     shutil.rmtree(work_dir, ignore_errors=True)
 
-    return (
-        {
-            "kind": "video",
-            "url": uploaded["url"],
-            "width": meta["width"],
-            "height": meta["height"],
-            "duration": meta["duration"],
-            "motion": motion,
-        },
-        "ffmpeg",
-    )
+    output = {
+        "kind": "video",
+        "url": uploaded["url"],
+        "width": meta["width"],
+        "height": meta["height"],
+        "duration": meta["duration"],
+        "engine": engine,
+    }
+    output.update(extra)
+    return output, provider
 
 
 def _run_timeline(run: dict, inputs: dict) -> tuple[dict, str]:

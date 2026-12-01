@@ -34,7 +34,7 @@ NODE_SPECS: list[dict] = [
         "category": "gen",
         "inputs": [
             {"port": "text", "type": "text", "label": "提示词", "required": False, "maxEdges": 1},
-            {"port": "image", "type": "image", "label": "参考图", "required": False, "maxEdges": 1},
+            {"port": "image", "type": "image", "label": "参考图", "required": False, "maxEdges": 8},
         ],
         "outputs": [{"port": "image", "type": "image", "label": "图片"}],
         "params": [
@@ -67,10 +67,18 @@ NODE_SPECS: list[dict] = [
         "label": "视频",
         "category": "gen",
         "inputs": [
-            {"port": "image", "type": "image", "label": "图片", "required": True, "maxEdges": 1}
+            {"port": "image", "type": "image", "label": "图片", "required": False, "maxEdges": 1},
+            {"port": "text", "type": "text", "label": "提示词", "required": False, "maxEdges": 1},
         ],
         "outputs": [{"port": "video", "type": "video", "label": "视频"}],
         "params": [
+            {
+                "key": "engine",
+                "label": "引擎",
+                "type": "select",
+                "options": ["flux", "volcano", "ffmpeg"],
+                "default": "ffmpeg",
+            },
             {
                 "key": "motion",
                 "label": "运镜",

@@ -60,6 +60,100 @@ export function IconSettings({ size = 16, className }: IconProps) {
   );
 }
 
+/** 收起：对角双箭头向内 */
+export function IconCollapse({ size = 16, className }: IconProps) {
+  return (
+    <svg {...base(size)} className={className}>
+      <path d="M12.8 3.2L9.4 6.6" />
+      <path d="M11.6 6.6H9.4V4.4" />
+      <path d="M3.2 12.8l3.4-3.4" />
+      <path d="M4.4 9.4H6.6V11.6" />
+    </svg>
+  );
+}
+
+/** 新建会话：气泡 + 加号 */
+export function IconChatPlus({ size = 16, className }: IconProps) {
+  return (
+    <svg {...base(size)} className={className}>
+      <path d="M13.4 8.2a5.4 5.4 0 01-5.4 5.4H4.4L2.6 14.6V7.2a5.4 5.4 0 015.4-5.4c1 0 1.9.2 2.7.7" />
+      <path d="M12.2 2.2v4.2M10.1 4.3h4.2" />
+    </svg>
+  );
+}
+
+export function IconThumbUp({ size = 16, className }: IconProps) {
+  return (
+    <svg {...base(size)} className={className}>
+      <path d="M5.4 7.2l2.4-4.5c1 0 1.7.7 1.7 1.7v2.1h2.9c.9 0 1.5.8 1.3 1.6l-.8 3.9a1.6 1.6 0 01-1.6 1.3H5.4M5.4 7.2v6.1M5.4 7.2H2.8v6.1h2.6" />
+    </svg>
+  );
+}
+
+export function IconThumbDown({ size = 16, className }: IconProps) {
+  return (
+    <svg {...base(size)} className={className}>
+      <g transform="rotate(180 8 8)">
+        <path d="M5.4 7.2l2.4-4.5c1 0 1.7.7 1.7 1.7v2.1h2.9c.9 0 1.5.8 1.3 1.6l-.8 3.9a1.6 1.6 0 01-1.6 1.3H5.4M5.4 7.2v6.1M5.4 7.2H2.8v6.1h2.6" />
+      </g>
+    </svg>
+  );
+}
+
+/** 参数设置：滑杆 */
+export function IconTune({ size = 16, className }: IconProps) {
+  return (
+    <svg {...base(size)} className={className}>
+      <path d="M2.8 4.6h4M10.6 4.6h2.6" />
+      <circle cx="8.6" cy="4.6" r="1.5" />
+      <path d="M2.8 11.4h1.4M7 11.4h6.2" />
+      <circle cx="5.8" cy="11.4" r="1.5" />
+    </svg>
+  );
+}
+
+/** 技能：魔法棒 + 星光 */
+export function IconWand({ size = 16, className }: IconProps) {
+  return (
+    <svg {...base(size)} className={className}>
+      <path d="M3 13l7-7" />
+      <path d="M11.2 3l.5 1.3 1.3.5-1.3.5-.5 1.3-.5-1.3-1.3-.5 1.3-.5.5-1.3z" />
+      <path d="M12.9 8.8l.3.8.8.3-.8.3-.3.8-.3-.8-.8-.3.8-.3.3-.8z" />
+    </svg>
+  );
+}
+
+/** 添加主体：@ */
+export function IconAt({ size = 16, className }: IconProps) {
+  return (
+    <svg {...base(size)} className={className}>
+      <circle cx="8" cy="8" r="2.1" />
+      <path d="M10.1 8v1.1a1.6 1.6 0 003.2 0V8a5.3 5.3 0 10-2 4.2" />
+    </svg>
+  );
+}
+
+/** 多选：三行对勾 + 横线清单 */
+export function IconChecks({ size = 16, className }: IconProps) {
+  return (
+    <svg {...base(size)} className={className}>
+      <path d="M2.6 4l1.1 1.2L6 2.8" />
+      <path d="M2.6 8l1.1 1.2L6 6.8" />
+      <path d="M2.6 12l1.1 1.2L6 10.8" />
+      <path d="M8.2 4h5.2M8.2 8h5.2M8.2 12h5.2" />
+    </svg>
+  );
+}
+
+export function IconDownload({ size = 16, className }: IconProps) {
+  return (
+    <svg {...base(size)} className={className}>
+      <path d="M8 3v7.5M4.9 7.4L8 10.5l3.1-3.1" />
+      <path d="M2.8 11.4v1.1a1.2 1.2 0 001.2 1.2h8a1.2 1.2 0 001.2-1.2v-1.1" />
+    </svg>
+  );
+}
+
 export function IconUpload({ size = 16, className }: IconProps) {
   return (
     <svg {...base(size)} className={className}>
@@ -100,6 +194,15 @@ export function IconPlus({ size = 16, className }: IconProps) {
   return (
     <svg {...base(size)} className={className}>
       <path d="M8 3.5v9M3.5 8h9" />
+    </svg>
+  );
+}
+
+export function IconArrowUp({ size = 16, className }: IconProps) {
+  return (
+    <svg {...base(size)} className={className}>
+      <path d="M8 13V3.5" />
+      <path d="M4.6 6.4L8 3l3.4 3.4" />
     </svg>
   );
 }

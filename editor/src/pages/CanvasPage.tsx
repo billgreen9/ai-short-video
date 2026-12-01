@@ -8,15 +8,17 @@ import {
   useViewport,
   type NodeTypes,
 } from '@xyflow/react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 
 import * as api from '../lib/api';
+import { AiChatDrawer } from '../components/AiChatDrawer';
 import { AssetPanel } from '../components/AssetPanel';
 import { CanvasNode } from '../components/CanvasNode';
+import { MediaComposer } from '../components/MediaComposer';
 import { NodeRail } from '../components/NodeRail';
 import { TopBar } from '../components/TopBar';
 import {
-  IconChevronDown,
+  IconCursor,
   IconHand,
   IconMap,
   IconShare,
@@ -57,6 +59,11 @@ function Flow() {
   const cancelPickSource = useEditorStore((state) => state.cancelPickSource);
   const setNodeMenu = useEditorStore((state) => state.setNodeMenu);
   const leftPanelOpen = useEditorStore((state) => state.leftPanelOpen);
+  const leftPanelWidth = useEditorStore((state) => state.leftPanelWidth);
+  const composerFor = useEditorStore((state) => state.composerFor);
+  const openComposer = useEditorStore((state) => state.openComposer);
+  const closeComposer = useEditorStore((state) => state.closeComposer);
+  const setAiOpen = useEditorStore((state) => state.setAiOpen);
 
   const { screenToFlowPosition, fitView, zoomIn, zoomOut, zoomTo } = useReactFlow();
   const { zoom } = useViewport();
@@ -115,6 +122,7 @@ function Flow() {
         setCtx(null);
         setZoomMenu(false);
         setNodeMenu(null);
+        closeComposer();
         cancelConnect();
         return;
       }
@@ -141,7 +149,7 @@ function Flow() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [zoomIn, zoomOut, fitView, zoomTo, setNodeMenu, cancelConnect]);
+  }, [zoomIn, zoomOut, fitView, zoomTo, setNodeMenu, closeComposer, cancelConnect]);
 
   const onDrop = useCallback(
     async (event: React.DragEvent) => {
@@ -199,11 +207,18 @@ function Flow() {
         onConnect={onConnect}
         isValidConnection={isValidConnection}
         onMoveEnd={(_event, viewport) => setViewport(viewport)}
+        onNodeClick={(_event, node) => {
+          if (pickSourceFor || connectFrom) return;
+          if (node.data.kind === 'image_gen' || node.data.kind === 'video_gen') {
+            openComposer(node.id);
+          }
+        }}
         onPaneClick={() => {
           setMenu(null);
           setCtx(null);
           setZoomMenu(false);
           setNodeMenu(null);
+          closeComposer();
         }}
         onPaneContextMenu={(event) => {
           event.preventDefault();
@@ -222,7 +237,7 @@ function Flow() {
         selectionOnDrag={!handMode}
         selectionKeyCode="Shift"
         panOnScroll
-        minZoom={0.2}
+        minZoom={0.05}
         maxZoom={2}
         proOptions={{ hideAttribution: true }}
       >
@@ -236,7 +251,7 @@ function Flow() {
             nodeColor="#3d4c74"
             nodeStrokeColor="#5b6b9c"
             position="bottom-left"
-            style={{ bottom: 12, left: leftPanelOpen ? 288 : 62 }}
+            style={{ bottom: 12, left: leftPanelOpen ? leftPanelWidth + 56 : 62 }}
             onNodeClick={(_event, node) => {
               selectNodes([node.id]);
               void fitView({ nodes: [{ id: node.id }], padding: 1.5, duration: 300 });
@@ -254,25 +269,40 @@ function Flow() {
 
       <div className="canvas-toolbar">
         <button
-          className={handMode ? 'active' : ''}
-          title={handMode ? '抓手模式：左键拖动画布' : '框选模式：左键框选节点，中/右键拖动画布'}
-          onClick={() => setHandMode((value) => !value)}
+          className={showMiniMap ? '' : 'active'}
+          title={
+            handMode
+              ? '抓手模式：左键拖动画布，点击切回选择'
+              : '选择模式：左键框选，点击切换抓手'
+          }
+          onClick={() => {
+            if (showMiniMap) {
+              setShowMiniMap(false);
+              setHandMode(false);
+              return;
+            }
+            setHandMode((value) => !value);
+          }}
         >
-          <IconHand size={17} />
+          {handMode ? <IconHand size={17} /> : <IconCursor size={16} />}
         </button>
         <button
           className={showMiniMap ? 'active' : ''}
-          title="小地图"
-          onClick={() => setShowMiniMap((value) => !value)}
+          title={showMiniMap ? '收起小地图' : '展开小地图'}
+          onClick={() =>
+            setShowMiniMap((value) => {
+              if (!value) setHandMode(false);
+              return !value;
+            })
+          }
         >
-          <IconMap size={17} />
+          <IconMap size={16} />
         </button>
         <button
-          className={showEdges ? '' : 'active'}
-          title={showEdges ? '隐藏连线' : '显示连线'}
+          title={showEdges ? '隐藏连接线' : '显示连接线'}
           onClick={() => setShowEdges((value) => !value)}
         >
-          <IconShare size={16} />
+          <IconShare size={15} />
         </button>
         <div className="toolbar-sep" />
         <div className="zoom-select">
@@ -282,17 +312,35 @@ function Flow() {
             onClick={() => setZoomMenu((value) => !value)}
           >
             {Math.round(zoom * 100)}%
-            <IconChevronDown size={12} />
           </button>
           {zoomMenu && (
             <div className="zoom-menu">
+              <button
+                onClick={() => {
+                  void zoomIn({ duration: 160 });
+                  setZoomMenu(false);
+                }}
+              >
+                <span>放大</span>
+                <kbd>⌘ +</kbd>
+              </button>
+              <button
+                onClick={() => {
+                  void zoomOut({ duration: 160 });
+                  setZoomMenu(false);
+                }}
+              >
+                <span>缩小</span>
+                <kbd>⌘ -</kbd>
+              </button>
               <button
                 onClick={() => {
                   void fitView({ padding: 0.25, duration: 260 });
                   setZoomMenu(false);
                 }}
               >
-                适配画布
+                <span>适配画布</span>
+                <kbd>⌘ 0</kbd>
               </button>
               {[25, 50, 100, 150, 200].map((percent) => (
                 <button
@@ -303,7 +351,8 @@ function Flow() {
                     setZoomMenu(false);
                   }}
                 >
-                  {percent}%
+                  <span>{percent}%</span>
+                  {percent === 100 && <kbd>⌘ 1</kbd>}
                 </button>
               ))}
             </div>
@@ -311,13 +360,12 @@ function Flow() {
         </div>
       </div>
 
-      <button
-        className="ai-btn"
-        onClick={() => setToast('AI 对话暂未接入，先手动搭建节点')}
-      >
+      <button className="ai-btn" title="打开 AI 对话" onClick={() => setAiOpen(true)}>
         <IconSpark size={14} />
         与 AI 对话
       </button>
+
+      <AiChatDrawer />
 
       {menu && (
         <div className="dbl-menu" style={{ left: menu.x, top: menu.y }}>
@@ -494,7 +542,13 @@ function Flow() {
         </div>
       )}
 
-      {toast && <div className="toast">{toast}</div>}
+      <MediaComposer />
+
+      {toast && (
+        <div className="toast" style={composerFor ? { bottom: 210 } : undefined}>
+          {toast}
+        </div>
+      )}
     </div>
   );
 }
@@ -502,8 +556,11 @@ function Flow() {
 function Shell() {
   const addNode = useEditorStore((state) => state.addNode);
   const leftPanelOpen = useEditorStore((state) => state.leftPanelOpen);
+  const leftPanelWidth = useEditorStore((state) => state.leftPanelWidth);
+  const setLeftPanelWidth = useEditorStore((state) => state.setLeftPanelWidth);
   const { screenToFlowPosition } = useReactFlow();
   const bodyRef = useRef<HTMLDivElement>(null);
+  const resizeRef = useRef<{ startX: number; base: number } | null>(null);
 
   const addAtCenter = useCallback(
     (kind: string) => {
@@ -516,14 +573,49 @@ function Shell() {
     [addNode, screenToFlowPosition],
   );
 
+  const startResize = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    resizeRef.current = { startX: event.clientX, base: leftPanelWidth };
+    event.currentTarget.setPointerCapture(event.pointerId);
+  };
+
+  const onResizeMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const resize = resizeRef.current;
+    if (!resize) return;
+    setLeftPanelWidth(resize.base + event.clientX - resize.startX);
+  };
+
+  const endResize = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!resizeRef.current) return;
+    resizeRef.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+  };
+
   return (
     <div className="app">
       <TopBar />
       <div className="app-body" ref={bodyRef}>
         <Flow />
-        <div className={`left-drawer ${leftPanelOpen ? '' : 'closed'}`}>
+        <div
+          className={`left-drawer ${leftPanelOpen ? '' : 'closed'}`}
+          style={{ width: leftPanelWidth + 44 }}
+        >
           <AssetPanel />
           <NodeRail onAdd={addAtCenter} />
+          {leftPanelOpen && (
+            <div
+              className="drawer-resizer"
+              title="拖动调整资产面板宽度"
+              onPointerDown={startResize}
+              onPointerMove={onResizeMove}
+              onPointerUp={endResize}
+              onPointerCancel={endResize}
+            />
+          )}
         </div>
       </div>
     </div>

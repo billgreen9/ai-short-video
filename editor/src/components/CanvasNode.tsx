@@ -1,7 +1,6 @@
 import { Handle, Position, type NodeProps } from '@xyflow/react';
 import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 
-import type { ParamSpec } from '../lib/types';
 import {
   IconCopy,
   IconCursor,
@@ -17,6 +16,9 @@ import {
 import { useEditorStore, type CanvasNode as CanvasNodeType } from '../store/editorStore';
 import { TypeIcon } from './typeIcons';
 
+/** 竖排图标栏可创建的节点类型（+ 按钮菜单用） */
+const RAIL_KINDS = ['text', 'image_asset', 'image_gen', 'video_gen', 'audio_asset', 'note'];
+
 const STATUS_LABEL: Record<string, string> = {
   idle: '待生成',
   pending: '排队中',
@@ -25,20 +27,6 @@ const STATUS_LABEL: Record<string, string> = {
   failed: '失败',
   canceled: '已取消',
 };
-
-/** 生成参数里部分取值是英文标识，下拉里显示成中文 */
-const OPTION_LABELS: Record<string, string> = {
-  zoom_in: '推近',
-  zoom_out: '拉远',
-  pan_left: '左移',
-  pan_right: '右移',
-  pan_up: '上移',
-  pan_down: '下移',
-};
-
-function optionLabel(option: string | number) {
-  return OPTION_LABELS[String(option)] ?? String(option);
-}
 
 export function CanvasNode({ id, data, selected }: NodeProps<CanvasNodeType>) {
   const specs = useEditorStore((state) => state.specs);
@@ -61,12 +49,17 @@ export function CanvasNode({ id, data, selected }: NodeProps<CanvasNodeType>) {
   const startConnect = useEditorStore((state) => state.startConnect);
   const cancelConnect = useEditorStore((state) => state.cancelConnect);
   const completeConnect = useEditorStore((state) => state.completeConnect);
+  const composerFor = useEditorStore((state) => state.composerFor);
+  const addNode = useEditorStore((state) => state.addNode);
+  const onConnect = useEditorStore((state) => state.onConnect);
 
   const fileRef = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const addMenuRef = useRef<HTMLDivElement>(null);
   const menuOpen = nodeMenuId === id;
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
+  const [addMenuPort, setAddMenuPort] = useState<string | null>(null);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -76,6 +69,18 @@ export function CanvasNode({ id, data, selected }: NodeProps<CanvasNodeType>) {
     window.addEventListener('mousedown', onDown);
     return () => window.removeEventListener('mousedown', onDown);
   }, [menuOpen]);
+
+  useEffect(() => {
+    if (!addMenuPort) return;
+    const onDown = (event: MouseEvent) => {
+      const target = event.target as HTMLElement;
+      if (addMenuRef.current?.contains(target)) return;
+      if (target.closest('.react-flow__handle')) return;
+      setAddMenuPort(null);
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [addMenuPort]);
 
   const spec = specs.find((item) => item.type === data.kind);
   if (!spec) {
@@ -114,10 +119,6 @@ export function CanvasNode({ id, data, selected }: NodeProps<CanvasNodeType>) {
     setEditingTitle(false);
   };
 
-  const setParam = (key: string, value: string | number) => {
-    updateNodeData(id, { params: { ...data.params, [key]: value } });
-  };
-
   const copyPrompt = async () => {
     setNodeMenu(null);
     try {
@@ -135,6 +136,21 @@ export function CanvasNode({ id, data, selected }: NodeProps<CanvasNodeType>) {
     setNodeAsset(pickSourceFor, mediaUrl);
   };
 
+  const createLinkedNode = (sourcePort: string, kind: string) => {
+    setAddMenuPort(null);
+    const self = nodes.find((node) => node.id === id);
+    if (!self) return;
+    const outPort = spec.outputs.find((port) => port.port === sourcePort);
+    const targetSpec = specs.find((item) => item.type === kind);
+    const inPort = targetSpec?.inputs.find((input) => input.type === outPort?.type);
+    const newId = addNode(kind, { x: self.position.x + 360, y: self.position.y + 20 });
+    if (inPort) {
+      onConnect({ source: id, sourceHandle: sourcePort, target: newId, targetHandle: inPort.port });
+    } else if (kind !== 'note') {
+      setToast('已新建节点，但没有兼容的输入端口，未连线');
+    }
+  };
+
   const clipEdges = isTimeline ? edges.filter((edge) => edge.target === id) : [];
   const clipNodes = clipEdges
     .filter((edge) => edge.targetHandle === 'video')
@@ -150,7 +166,7 @@ export function CanvasNode({ id, data, selected }: NodeProps<CanvasNodeType>) {
         isTimeline ? 'timeline-card' : ''
       } ${selected ? 'is-selected' : ''} ${busy ? 'is-busy' : ''} ${
         canBePicked ? 'is-pickable' : ''
-      } ${isPickingTarget ? 'is-picking' : ''}`}
+      } ${isPickingTarget ? 'is-picking' : ''} ${composerFor === id ? 'is-composing' : ''}`}
       onClick={handleCardClick}
     >
       <header className={`node-header ${isMediaGen ? 'media-header' : ''}`}>
@@ -190,10 +206,12 @@ export function CanvasNode({ id, data, selected }: NodeProps<CanvasNodeType>) {
             {title}
           </span>
         )}
-        <span className="node-status">
-          {STATUS_LABEL[status] ?? status}
-          {busy && <i className="spinner" />}
-        </span>
+        {!isNote && (
+          <span className="node-status">
+            {STATUS_LABEL[status] ?? status}
+            {busy && <i className="spinner" />}
+          </span>
+        )}
         <button
           className="node-menu-btn nodrag"
           title="节点菜单"
@@ -292,86 +310,31 @@ export function CanvasNode({ id, data, selected }: NodeProps<CanvasNodeType>) {
 
       <div className="node-body">
         {isMediaGen && (
-          <>
-            <div className={`media-frame nodrag ${busy ? 'is-busy' : ''}`}>
-              {previewUrl ? (
-                isVideoGen ? (
-                  <video src={previewUrl} muted loop controls preload="metadata" />
-                ) : (
-                  <img src={previewUrl} alt={title} />
-                )
+          <div className={`media-frame nodrag ${busy ? 'is-busy' : ''}`}>
+            {previewUrl ? (
+              isVideoGen ? (
+                <video
+                  className="media-preview-video"
+                  src={previewUrl}
+                  muted
+                  loop
+                  autoPlay
+                  playsInline
+                  preload="metadata"
+                />
               ) : (
-                <div className="media-frame-empty">
-                  {isVideoGen ? <IconVideoBox size={22} /> : <IconImage size={22} />}
-                  <span>{busy ? (isVideoGen ? '生成中…' : '生成中…') : '还没有生成结果'}</span>
-                </div>
-              )}
-            </div>
-
-            <div className="media-form">
-              <textarea
-                className="media-prompt nodrag"
-                rows={3}
-                placeholder={
-                  isVideoGen
-                    ? '描述想要的视频效果，可与上游文本拼接'
-                    : '描述你想生成的图片'
-                }
-                value={data.prompt}
-                onChange={(event) => updateNodeData(id, { prompt: event.target.value })}
-              />
-
-              <div className="media-params nodrag">
-                {spec.params.map((param) =>
-                  param.type === 'number' ? (
-                    <label className="media-number" key={param.key} title={param.label}>
-                      <input
-                        type="number"
-                        min={1}
-                        max={30}
-                        value={Number(data.params?.[param.key] ?? param.default ?? 1)}
-                        onChange={(event) => setParam(param.key, Number(event.target.value))}
-                      />
-                      <span>{param.label}</span>
-                    </label>
-                  ) : (
-                    <select
-                      key={param.key}
-                      className="media-select"
-                      title={param.label}
-                      value={String(data.params?.[param.key] ?? param.default ?? '')}
-                      onChange={(event) => setParam(param.key, event.target.value)}
-                    >
-                      {(param.options ?? []).map((option) => (
-                        <option key={String(option)} value={String(option)}>
-                          {optionLabel(option)}
-                        </option>
-                      ))}
-                    </select>
-                  ),
-                )}
+                <img src={previewUrl} alt={title} />
+              )
+            ) : (
+              <div className="media-frame-empty">
+                {isVideoGen ? <IconVideoBox size={22} /> : <IconImage size={22} />}
+                <span>{busy ? '生成中…' : '点击卡片，开始生成'}</span>
               </div>
-
-              <div className="media-actions">
-                <span className="media-state">
-                  {run?.error
-                    ? run.error
-                    : run?.elapsedMs
-                      ? `${(run.elapsedMs / 1000).toFixed(1)}s`
-                      : ''}
-                </span>
-                <button
-                  className="media-generate"
-                  disabled={busy}
-                  title={busy ? '生成中' : '生成'}
-                  onClick={() => void runNode(id)}
-                >
-                  {busy ? <i className="spinner" /> : <IconSpark size={14} />}
-                  <span>{busy ? '生成中' : status === 'succeeded' ? '重新生成' : '生成'}</span>
-                </button>
-              </div>
-            </div>
-          </>
+            )}
+            {(busy || previewUrl) && (
+              <span className="media-hint">{busy ? '生成中…' : '点击编辑'}</span>
+            )}
+          </div>
         )}
 
         {(data.kind === 'text' || isNote) && (
@@ -506,19 +469,46 @@ export function CanvasNode({ id, data, selected }: NodeProps<CanvasNodeType>) {
               : ''
           }`}
           style={{ top: 62 + index * 28 }}
-          title="点击后开始连线，再点目标节点的输入端口"
+          title="点击后新建节点并自动连线"
           onClick={(event) => {
             event.stopPropagation();
-            if (connectFrom?.source === id && connectFrom.sourceHandle === port.port) {
-              cancelConnect();
-            } else {
-              startConnect(id, port.port);
-            }
+            if (connectFrom) cancelConnect();
+            setAddMenuPort((current) => (current === port.port ? null : port.port));
           }}
         >
           <IconPlus size={10} />
         </Handle>
       ))}
+
+      {addMenuPort && (
+        <div
+          className="add-menu nodrag"
+          ref={addMenuRef}
+          style={{ top: 62 + spec.outputs.findIndex((port) => port.port === addMenuPort) * 28 - 14 }}
+        >
+          {RAIL_KINDS.map((kind) => {
+            const item = specs.find((specItem) => specItem.type === kind);
+            if (!item) return null;
+            return (
+              <button key={kind} onClick={() => createLinkedNode(addMenuPort, kind)}>
+                <TypeIcon kind={kind} size={12} />
+                {item.label}
+              </button>
+            );
+          })}
+          <div className="menu-sep" />
+          <button
+            onClick={() => {
+              const port = addMenuPort;
+              setAddMenuPort(null);
+              startConnect(id, port);
+            }}
+          >
+            <IconCursor size={12} />
+            连接到已有节点
+          </button>
+        </div>
+      )}
 
       {spec.inputs.map((port, index) => (
         <span

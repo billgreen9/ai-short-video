@@ -50,6 +50,9 @@ interface EditorState {
   pickSourceFor: string | null;
   nodeMenuId: string | null;
   leftPanelOpen: boolean;
+  leftPanelWidth: number;
+  composerFor: string | null;
+  aiOpen: boolean;
 
   loadSpecs: () => Promise<void>;
   init: () => Promise<void>;
@@ -88,10 +91,31 @@ interface EditorState {
   cancelPickSource: () => void;
   setNodeMenu: (id: string | null) => void;
   toggleLeftPanel: (open?: boolean) => void;
+  setLeftPanelWidth: (width: number) => void;
   setNodeAsset: (targetId: string, url: string) => void;
+  openComposer: (id: string) => void;
+  closeComposer: () => void;
+  setAiOpen: (open: boolean) => void;
+  attachReference: (id: string, file: File) => Promise<void>;
+  removeEdge: (edgeId: string) => void;
 }
 
 const DEFAULT_VIEWPORT = { x: 0, y: 0, zoom: 1 };
+
+const LEFT_PANEL_MIN = 180;
+const LEFT_PANEL_MAX = 480;
+
+function clampPanelWidth(width: number): number {
+  return Math.min(LEFT_PANEL_MAX, Math.max(LEFT_PANEL_MIN, Math.round(width)));
+}
+
+const initialPanelWidth = (() => {
+  try {
+    return clampPanelWidth(Number(localStorage.getItem('sv.leftPanelWidth')) || 232);
+  } catch {
+    return 232;
+  }
+})();
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -186,6 +210,9 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
   pickSourceFor: null,
   nodeMenuId: null,
   leftPanelOpen: true,
+  leftPanelWidth: initialPanelWidth,
+  composerFor: null,
+  aiOpen: false,
 
   setToast: (message) => set({ toast: message }),
 
@@ -210,6 +237,7 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
       runs,
       pendingDeleteIds: [],
       pendingNodeDelete: null,
+      composerFor: ids.includes(get().composerFor ?? '') ? null : get().composerFor,
       toast: ids.length > 1 ? `已删除 ${ids.length} 个节点` : '节点已删除',
     });
     scheduleSave(get);
@@ -280,8 +308,75 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
   cancelPickSource: () => set({ pickSourceFor: null }),
   setNodeMenu: (id) => set({ nodeMenuId: id }),
   toggleLeftPanel: (open) => set({ leftPanelOpen: open ?? !get().leftPanelOpen }),
+  setLeftPanelWidth: (width) => {
+    const next = clampPanelWidth(width);
+    try {
+      localStorage.setItem('sv.leftPanelWidth', String(next));
+    } catch {
+      // 隐私模式下 localStorage 可能不可用，忽略即可
+    }
+    set({ leftPanelWidth: next });
+  },
+  openComposer: (id) => set({ composerFor: id, nodeMenuId: null }),
+  closeComposer: () => set({ composerFor: null }),
+  setAiOpen: (open) => set({ aiOpen: open }),
+
+  removeEdge: (edgeId) => {
+    set({ edges: get().edges.filter((edge) => edge.id !== edgeId) });
+    scheduleSave(get);
+  },
+
+  attachReference: async (id, file) => {
+    try {
+      const result = await api.uploadAsset(file);
+      const node = get().nodes.find((item) => item.id === id);
+      if (!node) return;
+      const refCount = get().edges.filter(
+        (edge) => edge.target === id && edge.targetHandle === 'image',
+      ).length;
+      const assetId = get().addAssetNode('image_asset', result.url, {
+        x: node.position.x - 320,
+        y: node.position.y + 40 + refCount * 250,
+      });
+      get().onConnect({
+        source: assetId,
+        sourceHandle: 'image',
+        target: id,
+        targetHandle: 'image',
+      });
+      set({ toast: '已上传参考图并连线' });
+    } catch (error) {
+      set({ toast: (error as Error).message });
+    }
+  },
 
   setNodeAsset: (targetId, url) => {
+    const state = get();
+    const target = state.nodes.find((node) => node.id === targetId);
+    if (target && (target.data.kind === 'image_gen' || target.data.kind === 'video_gen')) {
+      // 生成节点的「资产库/画布选择」= 连线成参考图，而不是覆盖自身素材
+      const source = state.nodes.find(
+        (node) =>
+          node.id !== targetId &&
+          (state.runs[node.id]?.output?.url ?? node.data.assetUrl) === url,
+      );
+      const outPort = source
+        ? specOf(state.specs, source.data.kind)?.outputs.find((port) => port.type === 'image')
+        : undefined;
+      set({ assetPickerFor: null, pickSourceFor: null });
+      if (!source || !outPort) {
+        set({ toast: '该素材不能作为参考内容（仅支持图片）' });
+        return;
+      }
+      state.onConnect({
+        source: source.id,
+        sourceHandle: outPort.port,
+        target: targetId,
+        targetHandle: 'image',
+      });
+      set({ toast: '已添加参考内容' });
+      return;
+    }
     get().updateNodeData(targetId, { assetUrl: url });
     set({ assetPickerFor: null, pickSourceFor: null });
   },
@@ -319,6 +414,7 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
         nodeMenuId: null,
         pendingDeleteIds: [],
         connectFrom: null,
+        composerFor: null,
         saving: 'idle',
         loading: false,
       });
@@ -344,6 +440,7 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
       edges: [],
       runs: {},
       viewport: DEFAULT_VIEWPORT,
+      composerFor: null,
       saving: 'idle',
     });
     window.location.hash = `#/g/${detail.id}`;
@@ -420,16 +517,27 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
       set({ toast: '端口类型不匹配，文本只能连文本输入、图片只能连图片输入' });
       return;
     }
-    const edges = get().edges.filter(
+    const { specs, nodes, edges } = get();
+    const target = nodes.find((node) => node.id === connection.target);
+    const inPort = target
+      ? specOf(specs, target.data.kind)?.inputs.find(
+          (port) => port.port === connection.targetHandle,
+        )
+      : undefined;
+    const maxEdges = Math.max(1, inPort?.maxEdges ?? 1);
+
+    // 超出端口上限时保留最新的连线（如参考图端口可连多张，满了先挤掉最早的）
+    const samePort = edges.filter(
       (edge) =>
-        !(
-          edge.target === connection.target &&
-          edge.targetHandle === connection.targetHandle
-        ),
+        edge.target === connection.target && edge.targetHandle === connection.targetHandle,
     );
+    const others = samePort.filter((edge) => edge.source !== connection.source);
+    const keep = others.slice(Math.max(0, others.length - (maxEdges - 1)));
+
     set({
       edges: [
-        ...edges,
+        ...edges.filter((edge) => !samePort.includes(edge)),
+        ...keep,
         {
           id: uid('e'),
           source: connection.source,
@@ -448,13 +556,23 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
     for (const param of spec?.params ?? []) {
       if (param.default !== undefined) params[param.key] = param.default;
     }
+    const isMedia = kind === 'image_gen' || kind === 'video_gen';
     const node: CanvasNode = {
       id: uid('n'),
       type: 'canvas',
       position,
+      selected: isMedia,
       data: { kind, prompt: '', params },
     };
-    set({ nodes: [...get().nodes, node] });
+    set({
+      nodes: [
+        ...get().nodes.map((item) =>
+          isMedia && item.selected ? { ...item, selected: false } : item,
+        ),
+        node,
+      ],
+      ...(isMedia ? { composerFor: node.id } : {}),
+    });
     scheduleSave(get);
     return node.id;
   },
@@ -552,6 +670,12 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
   runNode: async (id) => {
     const graphId = get().graphId;
     if (!graphId) return;
+    // 后端按数据库中已保存的画布执行，先落盘未保存的编辑（如提示词）
+    if (saveTimer) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+      await get().save();
+    }
     try {
       const result = await api.runNode(graphId, id);
       if (result.skipped) {

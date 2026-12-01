@@ -1,3 +1,4 @@
+import { useReactFlow } from '@xyflow/react';
 import { useEffect, useRef, useState } from 'react';
 
 import type { GraphSummary } from '../lib/types';
@@ -12,6 +13,7 @@ import {
   IconShare,
   IconX,
 } from './icons';
+import { TypeIcon } from './typeIcons';
 
 const SAVE_LABEL: Record<string, string> = {
   idle: '',
@@ -20,7 +22,207 @@ const SAVE_LABEL: Record<string, string> = {
   conflict: '版本冲突',
 };
 
-type MenuAnchor = 'project' | 'right' | null;
+type MenuAnchor = 'project' | null;
+
+type HistoryTab = 'all' | 'image' | 'video' | 'audio' | 'text';
+
+const HISTORY_TABS: { key: HistoryTab; label: string }[] = [
+  { key: 'all', label: '全部' },
+  { key: 'image', label: '图片' },
+  { key: 'video', label: '视频' },
+  { key: 'audio', label: '音频' },
+  { key: 'text', label: '文本' },
+];
+
+function GenerationHistory({ onClose }: { onClose: () => void }) {
+  const [tab, setTab] = useState<HistoryTab>('all');
+  const nodes = useEditorStore((state) => state.nodes);
+  const runs = useEditorStore((state) => state.runs);
+  const specs = useEditorStore((state) => state.specs);
+  const selectNodes = useEditorStore((state) => state.selectNodes);
+  const openComposer = useEditorStore((state) => state.openComposer);
+  const setToast = useEditorStore((state) => state.setToast);
+  const { fitView } = useReactFlow();
+
+  const items = nodes.flatMap((node) => {
+    const run = runs[node.id];
+    const url = run?.output?.url;
+    if (!url) return [];
+    const kind =
+      run?.output?.kind ??
+      (node.data.kind === 'image_gen'
+        ? 'image'
+        : node.data.kind === 'video_gen' || node.data.kind === 'timeline'
+          ? 'video'
+          : node.data.kind === 'audio_asset'
+            ? 'audio'
+            : 'image');
+    const spec = specs.find((item) => item.type === node.data.kind);
+    const sameKindIndex =
+      nodes.filter((item) => item.data.kind === node.data.kind).findIndex((item) => item.id === node.id) +
+      1;
+    const name = (node.data.title ?? '').trim() || `${spec?.label ?? node.data.kind} ${sameKindIndex}`;
+    return [{ node, run, url, kind, name }];
+  });
+
+  const filtered = tab === 'all' ? items : items.filter((item) => item.kind === tab);
+
+  const openItem = (item: (typeof items)[number]) => {
+    selectNodes([item.node.id]);
+    if (item.node.data.kind === 'image_gen' || item.node.data.kind === 'video_gen') {
+      openComposer(item.node.id);
+    }
+    void fitView({ nodes: [{ id: item.node.id }], padding: 1.5, duration: 300 });
+    onClose();
+  };
+
+  return (
+    <div className="history-pop">
+      <div className="history-head">
+        <strong>生成历史</strong>
+        <button className="history-credits" onClick={() => setToast('积分明细暂未接入')}>
+          积分明细 <span className="chev">›</span>
+        </button>
+      </div>
+      <div className="history-tabs">
+        {HISTORY_TABS.map((item) => (
+          <button
+            key={item.key}
+            className={tab === item.key ? 'active' : ''}
+            onClick={() => setTab(item.key)}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+      {filtered.length === 0 ? (
+        <div className="history-empty">暂无生成历史</div>
+      ) : (
+        <div className="history-list">
+          {filtered.map((item) => (
+            <button key={item.node.id} className="history-item" onClick={() => openItem(item)}>
+              <span className="history-thumb">
+                {item.kind === 'video' ? (
+                  <video src={`${item.url}#t=0.1`} muted playsInline preload="metadata" />
+                ) : (
+                  <img src={item.url} alt={item.name} />
+                )}
+              </span>
+              <span>
+                <span className="history-item-name">{item.name}</span>
+                <span className="history-item-meta">
+                  {item.kind === 'video' ? '视频' : item.kind === 'audio' ? '音频' : '图片'} ·{' '}
+                  {item.run.status === 'succeeded' ? '已完成' : item.run.status}
+                </span>
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function categoryOf(kind: string): HistoryTab {
+  if (kind === 'image_asset' || kind === 'image_gen') return 'image';
+  if (kind === 'video_asset' || kind === 'video_gen' || kind === 'timeline') return 'video';
+  if (kind === 'audio_asset') return 'audio';
+  return 'text';
+}
+
+function NodeSearch({ onClose }: { onClose: () => void }) {
+  const [query, setQuery] = useState('');
+  const [tab, setTab] = useState<HistoryTab>('all');
+  const nodes = useEditorStore((state) => state.nodes);
+  const specs = useEditorStore((state) => state.specs);
+  const selectNodes = useEditorStore((state) => state.selectNodes);
+  const { fitView } = useReactFlow();
+
+  const entries = nodes.map((node, index) => {
+    const spec = specs.find((item) => item.type === node.data.kind);
+    const sameKindIndex =
+      nodes
+        .filter((item) => item.data.kind === node.data.kind)
+        .findIndex((item) => item.id === node.id) + 1;
+    const label = spec?.label ?? node.data.kind;
+    return {
+      node,
+      order: index + 1,
+      category: categoryOf(node.data.kind),
+      label,
+      name: (node.data.title ?? '').trim() || `${label} ${sameKindIndex}`,
+    };
+  });
+
+  const counts = entries.reduce<Record<string, number>>((acc, entry) => {
+    acc[entry.category] = (acc[entry.category] ?? 0) + 1;
+    return acc;
+  }, {});
+
+  const keyword = query.trim();
+  const filtered = entries.filter((entry) => {
+    if (tab !== 'all' && entry.category !== tab) return false;
+    if (!keyword) return true;
+    const haystack = `${entry.name} ${entry.label} ${entry.node.data.prompt ?? ''}`;
+    return haystack.includes(keyword);
+  });
+
+  const openItem = (entry: (typeof entries)[number]) => {
+    selectNodes([entry.node.id]);
+    void fitView({ nodes: [{ id: entry.node.id }], padding: 1.5, duration: 300 });
+    onClose();
+  };
+
+  return (
+    <div className="node-search-pop">
+      <div className="search-input-row">
+        <IconSearch size={15} />
+        <input
+          autoFocus
+          value={query}
+          placeholder="搜索节点..."
+          onChange={(event) => setQuery(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && filtered[0]) openItem(filtered[0]);
+          }}
+        />
+      </div>
+      <div className="search-tabs">
+        {HISTORY_TABS.map((item) => {
+          const count = item.key === 'all' ? entries.length : counts[item.key] ?? 0;
+          return (
+            <button
+              key={item.key}
+              className={tab === item.key ? 'active' : ''}
+              onClick={() => setTab(item.key)}
+            >
+              {item.label}
+              {count > 0 && <span className="tab-count">{count}</span>}
+            </button>
+          );
+        })}
+      </div>
+      {filtered.length === 0 ? (
+        <div className="search-empty">{keyword ? '没有匹配的节点' : '暂无节点'}</div>
+      ) : (
+        <div className="search-list">
+          {filtered.map((entry) => (
+            <button key={entry.node.id} className="search-item" onClick={() => openItem(entry)}>
+              <span className="search-thumb">
+                <span className="search-index">{entry.order}</span>
+                <TypeIcon kind={entry.node.data.kind} size={18} />
+              </span>
+              <span className="search-item-text">
+                <span className="search-item-name">{entry.name}</span>
+                <span className="search-item-sub">{entry.label}</span>
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
 
 export function TopBar() {
   const title = useEditorStore((state) => state.title);
@@ -38,8 +240,12 @@ export function TopBar() {
   const toggleLeftPanel = useEditorStore((state) => state.toggleLeftPanel);
 
   const [anchor, setAnchor] = useState<MenuAnchor>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<GraphSummary | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const historyRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!anchor) return;
@@ -49,6 +255,24 @@ export function TopBar() {
     window.addEventListener('mousedown', onDown);
     return () => window.removeEventListener('mousedown', onDown);
   }, [anchor]);
+
+  useEffect(() => {
+    if (!historyOpen) return;
+    const onDown = (event: MouseEvent) => {
+      if (!historyRef.current?.contains(event.target as Node)) setHistoryOpen(false);
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [historyOpen]);
+
+  useEffect(() => {
+    if (!searchOpen) return;
+    const onDown = (event: MouseEvent) => {
+      if (!searchRef.current?.contains(event.target as Node)) setSearchOpen(false);
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [searchOpen]);
 
   const share = async () => {
     try {
@@ -83,7 +307,7 @@ export function TopBar() {
           </button>
 
           {anchor && (
-            <div className={`project-menu ${anchor === 'right' ? 'align-right' : ''}`}>
+            <div className="project-menu">
               {graphs.length === 0 && <div className="menu-empty">暂无画布</div>}
               {graphs.map((graph) => (
                 <div key={graph.id} className={`menu-row ${graph.id === graphId ? 'active' : ''}`}>
@@ -139,20 +363,32 @@ export function TopBar() {
       </div>
 
       <div className="tb-right">
-        <button
-          className="icon-btn"
-          title="搜索节点"
-          onClick={() => window.dispatchEvent(new CustomEvent('sv-focus-search'))}
-        >
-          <IconSearch size={15} />
-        </button>
-        <button
-          className="icon-btn"
-          title="画布列表"
-          onClick={() => setAnchor(anchor === 'right' ? null : 'right')}
-        >
-          <IconHistory size={15} />
-        </button>
+        <div className="search-wrap" ref={searchRef}>
+          <button
+            className={`icon-btn ${searchOpen ? 'active' : ''}`}
+            title="搜索节点"
+            onClick={() => {
+              setSearchOpen((open) => !open);
+              setHistoryOpen(false);
+            }}
+          >
+            <IconSearch size={15} />
+          </button>
+          {searchOpen && <NodeSearch onClose={() => setSearchOpen(false)} />}
+        </div>
+        <div className="history-wrap" ref={historyRef}>
+          <button
+            className={`icon-btn ${historyOpen ? 'active' : ''}`}
+            title="生成历史"
+            onClick={() => {
+              setHistoryOpen((open) => !open);
+              setSearchOpen(false);
+            }}
+          >
+            <IconHistory size={15} />
+          </button>
+          {historyOpen && <GenerationHistory onClose={() => setHistoryOpen(false)} />}
+        </div>
         <button className="icon-btn" title="复制画布链接" onClick={() => void share()}>
           <IconShare size={14} />
         </button>

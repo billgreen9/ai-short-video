@@ -7,6 +7,22 @@ EDITOR_DIR = os.path.join(STATIC_DIR, "editor")
 TMP_DIR = os.path.join(PROJECT_ROOT, "tmp")
 SQL_DIR = os.path.join(PROJECT_ROOT, "sql")
 
+
+def _load_dotenv(path: str) -> None:
+    """极简 .env 加载：不覆盖已有环境变量"""
+    if not os.path.exists(path):
+        return
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            os.environ.setdefault(key.strip(), value.strip().strip("'\""))
+
+
+_load_dotenv(os.path.join(PROJECT_ROOT, ".env"))
+
 # 后端端口（前端 dev 为 8011，见 editor/vite.config.ts）
 PORT = int(os.environ.get("PORT", "8010"))
 
@@ -38,6 +54,24 @@ IMAGE_START_WAIT = int(os.environ.get("IMAGE_START_WAIT", "240"))
 FFMPEG_BIN = os.environ.get("FFMPEG_BIN", "/Users/liuquan/.local/bin/ffmpeg")
 FFPROBE_BIN = os.environ.get("FFPROBE_BIN", "/Users/liuquan/.local/bin/ffprobe")
 FFMPEG_TIMEOUT = int(os.environ.get("FFMPEG_TIMEOUT", "180"))
+
+# ---- 本机 FLUX 服务（FLUX.2 klein，flux 视频引擎用它生成目标帧）----
+FLUX_API_BASE = os.environ.get("FLUX_API_BASE", "http://127.0.0.1:8000").rstrip("/")
+FLUX_API_TIMEOUT = int(os.environ.get("FLUX_API_TIMEOUT", "300"))
+FLUX_AUTO_START = os.environ.get("FLUX_AUTO_START", "1") == "1"
+FLUX_SERVICE_HOME = os.environ.get(
+    "FLUX_SERVICE_HOME", os.path.expanduser("~/tools/Flux2Klein")
+)
+FLUX_START_WAIT = int(os.environ.get("FLUX_START_WAIT", "240"))
+
+# ---- 火山方舟（视频生成 Seedance，异步任务）----
+ARK_API_KEY = os.environ.get("ARK_API_KEY", "")
+ARK_BASE_URL = os.environ.get(
+    "ARK_BASE_URL", "https://ark.cn-beijing.volces.com/api/v3"
+).rstrip("/")
+ARK_VIDEO_MODEL = os.environ.get("ARK_VIDEO_MODEL", "doubao-seedance-1-0-pro-250528")
+ARK_VIDEO_TIMEOUT = int(os.environ.get("ARK_VIDEO_TIMEOUT", "900"))
+ARK_VIDEO_POLL_SECONDS = float(os.environ.get("ARK_VIDEO_POLL_SECONDS", "3"))
 
 # ---- 执行引擎 ----
 # 各并发分组的最大并行数（本机图片模型单实例，图片组只能 1）
