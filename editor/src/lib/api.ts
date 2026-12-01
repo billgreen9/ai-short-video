@@ -1,0 +1,86 @@
+import type {
+  GraphDetail,
+  GraphJSON,
+  GraphSummary,
+  NodeSpec,
+  RunPayload,
+  UploadResult,
+} from './types';
+
+export class ApiError extends Error {
+  code: string;
+  status: number;
+
+  constructor(code: string, message: string, status: number) {
+    super(message);
+    this.code = code;
+    this.status = status;
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(path, init);
+  const text = await response.text();
+  const data = text ? JSON.parse(text) : null;
+  if (!response.ok) {
+    throw new ApiError(
+      data?.code ?? 'REQUEST_FAILED',
+      data?.message ?? `请求失败（${response.status}）`,
+      response.status,
+    );
+  }
+  return data as T;
+}
+
+const jsonInit = (method: string, body: unknown): RequestInit => ({
+  method,
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(body),
+});
+
+export const listNodeTypes = () => request<{ items: NodeSpec[] }>('/api/node-types');
+
+export const listGraphs = (limit = 20) =>
+  request<{ items: GraphSummary[]; has_next: boolean; next_before_id: number | null }>(
+    `/api/graphs?limit=${limit}`,
+  );
+
+export const createGraph = (title = '未命名画布') =>
+  request<GraphDetail>('/api/graphs', jsonInit('POST', { title }));
+
+export const getGraph = (id: number) => request<GraphDetail>(`/api/graphs/${id}`);
+
+export const renameGraph = (id: number, title: string) =>
+  request<{ id: number; title: string }>(`/api/graphs/${id}`, jsonInit('PATCH', { title }));
+
+export const deleteGraph = (id: number) =>
+  request<{ ok: boolean }>(`/api/graphs/${id}`, { method: 'DELETE' });
+
+export const saveGraph = (id: number, revision: number, graph: GraphJSON) =>
+  request<{ revision: number; updated_at: string }>(
+    `/api/graphs/${id}/graph`,
+    jsonInit('PUT', { revision, graph }),
+  );
+
+export const runNode = (graphId: number, nodeId: string, force = false) =>
+  request<{ run_id: number; status: string; skipped: boolean }>(
+    `/api/graphs/${graphId}/nodes/${nodeId}/run`,
+    jsonInit('POST', { force }),
+  );
+
+export const runGraph = (graphId: number) =>
+  request<{ group_id: string; runs: { node_id: string; run_id: number }[] }>(
+    `/api/graphs/${graphId}/run`,
+    { method: 'POST' },
+  );
+
+export const latestRuns = (graphId: number) =>
+  request<{ items: RunPayload[]; server_time: string }>(
+    `/api/graphs/${graphId}/runs/latest`,
+  );
+
+export const uploadAsset = async (file: File): Promise<UploadResult> => {
+  const form = new FormData();
+  form.append('file', file);
+  return request<UploadResult>('/api/assets/upload', { method: 'POST', body: form });
+};

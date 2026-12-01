@@ -1,0 +1,24 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.run.pid
+.worker.pid
+.dev.pid
+.vite-watch.pid
+app.log
+worker.log
+vite-watch.log
+
+# 前端
+editor/node_modules/
+editor/dist/
+static/editor/
+
+# 运行产物
+tmp/
+input/
+output/
+
+# 系统
+.DS_Store
