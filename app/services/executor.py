@@ -34,7 +34,9 @@ def _image_size(params: dict) -> str:
     return str(params.get("size") or DEFAULT_IMAGE_SIZE)
 
 
-def _compose_prompt(upstream_text: str | None, own_prompt: str | None) -> str:
+def _compose_prompt(upstream_text, own_prompt) -> str:
+    if isinstance(upstream_text, list):
+        upstream_text = "，".join(str(part).strip() for part in upstream_text if part)
     parts = [(upstream_text or "").strip(), (own_prompt or "").strip()]
     return "，".join(part for part in parts if part)
 

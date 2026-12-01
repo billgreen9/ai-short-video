@@ -136,14 +136,27 @@ export function MediaComposer() {
   );
 
   const inEdges = edges.filter((edge) => edge.target === id);
-  const textEdge = inEdges.find((edge) => edge.targetHandle === 'text');
+  const sourceKindOf = (edge: { source: string }) =>
+    nodes.find((node) => node.id === edge.source)?.data.kind;
+  const textEdge = inEdges.find((edge) => sourceKindOf(edge) === 'text');
   const textSrc = textEdge ? nodes.find((item) => item.id === textEdge.source) : undefined;
-  const imageEdges = inEdges.filter((edge) => edge.targetHandle === 'image');
-  const refChips = imageEdges.map((edge) => {
-    const src = nodes.find((item) => item.id === edge.source);
-    const url = src ? runs[src.id]?.output?.url ?? src.data.assetUrl : undefined;
-    return { edge, url };
-  });
+  const imageEdges = inEdges.filter((edge) =>
+    ['image_asset', 'image_gen'].includes(sourceKindOf(edge) ?? ''),
+  );
+  const dataRefs = node.data.refUrls ?? [];
+  const refChips = [
+    ...imageEdges.map((edge) => {
+      const src = nodes.find((item) => item.id === edge.source);
+      const url = src ? runs[src.id]?.output?.url ?? src.data.assetUrl : undefined;
+      return { key: edge.id, url, edgeId: edge.id as string | null, refIndex: -1 };
+    }),
+    ...dataRefs.map((url, index) => ({ key: `${index}-${url}`, url, edgeId: null, refIndex: index })),
+  ];
+  const refTotal = imageEdges.length + dataRefs.length;
+
+  const removeRefUrl = (index: number) => {
+    updateNodeData(id, { refUrls: dataRefs.filter((_, i) => i !== index) });
+  };
 
   const setParam = (key: string, value: string | number) => {
     updateNodeData(id, { params: { ...node.data.params, [key]: value } });
@@ -243,16 +256,22 @@ export function MediaComposer() {
       </div>
 
       <div className="composer-refs">
-        {refChips.map(({ edge, url }) => (
-          <div className="ref-tile" key={edge.id}>
-            {url ? (
-              <img src={url} alt="参考图" />
+        {refChips.map((chip) => (
+          <div className="ref-tile" key={chip.key}>
+            {chip.url ? (
+              <img src={chip.url} alt="参考图" />
             ) : (
               <div className="ref-empty">
                 <IconImage size={18} />
               </div>
             )}
-            <button className="ref-del" title="移除参考图" onClick={() => removeEdge(edge.id)}>
+            <button
+              className="ref-del"
+              title="移除参考图"
+              onClick={() =>
+                chip.edgeId ? removeEdge(chip.edgeId) : removeRefUrl(chip.refIndex)
+              }
+            >
               <IconX size={10} />
             </button>
           </div>
@@ -325,13 +344,13 @@ export function MediaComposer() {
             )}
           </span>
         )}
-        {isVideo && imageEdges.length === 0 &&
+        {isVideo && refTotal === 0 &&
           (engine === 'ffmpeg' ? (
             <span className="composer-warn">ffmpeg 引擎需连接图片或上传参考图</span>
           ) : (
             <span className="composer-note">未连图片时将按文本生成</span>
           ))}
-        {!isVideo && imageEdges.length > 1 && (
+        {!isVideo && refTotal > 1 && (
           <span className="composer-note">生成时使用第 1 张参考图</span>
         )}
       </div>

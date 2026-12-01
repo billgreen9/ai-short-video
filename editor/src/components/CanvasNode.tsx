@@ -142,7 +142,9 @@ export function CanvasNode({ id, data, selected }: NodeProps<CanvasNodeType>) {
     if (!self) return;
     const outPort = spec.outputs.find((port) => port.port === sourcePort);
     const targetSpec = specs.find((item) => item.type === kind);
-    const inPort = targetSpec?.inputs.find((input) => input.type === outPort?.type);
+    const inPort =
+      targetSpec?.inputs.find((input) => input.type === 'any' || input.type === outPort?.type) ??
+      targetSpec?.inputs[0];
     const newId = addNode(kind, { x: self.position.x + 360, y: self.position.y + 20 });
     if (inPort) {
       onConnect({ source: id, sourceHandle: sourcePort, target: newId, targetHandle: inPort.port });
@@ -151,13 +153,16 @@ export function CanvasNode({ id, data, selected }: NodeProps<CanvasNodeType>) {
     }
   };
 
+  const sourceKindOf = (edge: { source: string }) =>
+    nodes.find((node) => node.id === edge.source)?.data.kind;
   const clipEdges = isTimeline ? edges.filter((edge) => edge.target === id) : [];
   const clipNodes = clipEdges
-    .filter((edge) => edge.targetHandle === 'video')
+    .filter((edge) => ['video_asset', 'video_gen', 'timeline'].includes(sourceKindOf(edge) ?? ''))
     .map((edge) => nodes.find((node) => node.id === edge.source))
     .filter((node): node is CanvasNodeType => Boolean(node));
   const audioNode = nodes.find(
-    (node) => node.id === clipEdges.find((edge) => edge.targetHandle === 'audio')?.source,
+    (node) =>
+      node.id === clipEdges.find((edge) => sourceKindOf(edge) === 'audio_asset')?.source,
   );
 
   return (
@@ -192,16 +197,12 @@ export function CanvasNode({ id, data, selected }: NodeProps<CanvasNodeType>) {
           />
         ) : (
           <span
-            className={`node-title ${isMediaGen ? 'is-editable' : ''}`}
-            title={isMediaGen ? '点击修改标题' : undefined}
-            onClick={
-              isMediaGen
-                ? (event) => {
-                    event.stopPropagation();
-                    startEditTitle();
-                  }
-                : undefined
-            }
+            className="node-title is-editable"
+            title="点击修改标题"
+            onClick={(event) => {
+              event.stopPropagation();
+              startEditTitle();
+            }}
           >
             {title}
           </span>
@@ -328,11 +329,7 @@ export function CanvasNode({ id, data, selected }: NodeProps<CanvasNodeType>) {
             ) : (
               <div className="media-frame-empty">
                 {isVideoGen ? <IconVideoBox size={22} /> : <IconImage size={22} />}
-                <span>{busy ? '生成中…' : '点击卡片，开始生成'}</span>
               </div>
-            )}
-            {(busy || previewUrl) && (
-              <span className="media-hint">{busy ? '生成中…' : '点击编辑'}</span>
             )}
           </div>
         )}
@@ -509,26 +506,6 @@ export function CanvasNode({ id, data, selected }: NodeProps<CanvasNodeType>) {
           </button>
         </div>
       )}
-
-      {spec.inputs.map((port, index) => (
-        <span
-          key={`in-label-${port.port}`}
-          className="port-label port-label-in"
-          style={{ top: 62 + index * 28 }}
-        >
-          {port.label ?? port.port}
-        </span>
-      ))}
-
-      {spec.outputs.map((port, index) => (
-        <span
-          key={`out-label-${port.port}`}
-          className="port-label port-label-out"
-          style={{ top: 62 + index * 28 }}
-        >
-          {port.label ?? port.port}
-        </span>
-      ))}
     </div>
   );
 }

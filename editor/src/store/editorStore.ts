@@ -25,6 +25,7 @@ export interface CanvasNodeData extends Record<string, unknown> {
   params: Record<string, unknown>;
   assetUrl?: string;
   title?: string;
+  refUrls?: string[];
 }
 
 export type CanvasNode = Node<CanvasNodeData, 'canvas'>;
@@ -134,6 +135,7 @@ function toFlowNodes(graph: GraphJSON): CanvasNode[] {
       params: node.data?.params ?? {},
       assetUrl: node.data?.assetUrl,
       title: node.data?.title,
+      refUrls: node.data?.refUrls,
     },
   }));
 }
@@ -165,6 +167,7 @@ function toGraphJSON(
         params: node.data.params ?? {},
         ...(node.data.assetUrl ? { assetUrl: node.data.assetUrl } : {}),
         ...(node.data.title ? { title: node.data.title } : {}),
+        ...(node.data.refUrls?.length ? { refUrls: node.data.refUrls } : {}),
       },
     })),
     edges: edges.map((edge) => ({
@@ -331,20 +334,10 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
       const result = await api.uploadAsset(file);
       const node = get().nodes.find((item) => item.id === id);
       if (!node) return;
-      const refCount = get().edges.filter(
-        (edge) => edge.target === id && edge.targetHandle === 'image',
-      ).length;
-      const assetId = get().addAssetNode('image_asset', result.url, {
-        x: node.position.x - 320,
-        y: node.position.y + 40 + refCount * 250,
+      get().updateNodeData(id, {
+        refUrls: [...(node.data.refUrls ?? []), result.url],
       });
-      get().onConnect({
-        source: assetId,
-        sourceHandle: 'image',
-        target: id,
-        targetHandle: 'image',
-      });
-      set({ toast: '已上传参考图并连线' });
+      set({ toast: '已上传参考内容' });
     } catch (error) {
       set({ toast: (error as Error).message });
     }
@@ -363,8 +356,11 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
       const outPort = source
         ? specOf(state.specs, source.data.kind)?.outputs.find((port) => port.type === 'image')
         : undefined;
+      const inPort = target
+        ? specOf(state.specs, target.data.kind)?.inputs[0]
+        : undefined;
       set({ assetPickerFor: null, pickSourceFor: null });
-      if (!source || !outPort) {
+      if (!source || !outPort || !inPort) {
         set({ toast: '该素材不能作为参考内容（仅支持图片）' });
         return;
       }
@@ -372,7 +368,7 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
         source: source.id,
         sourceHandle: outPort.port,
         target: targetId,
-        targetHandle: 'image',
+        targetHandle: inPort.port,
       });
       set({ toast: '已添加参考内容' });
       return;
@@ -498,46 +494,30 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
   },
 
   isValidConnection: (connection) => {
-    const { specs, nodes } = get();
+    const { nodes } = get();
     const source = nodes.find((node) => node.id === connection.source);
     const target = nodes.find((node) => node.id === connection.target);
-    if (!source || !target || source.id === target.id) return false;
-
-    const sourceSpec = specOf(specs, source.data.kind);
-    const targetSpec = specOf(specs, target.data.kind);
-    if (!sourceSpec || !targetSpec) return false;
-
-    const output = sourceSpec.outputs.find((port) => port.port === connection.sourceHandle);
-    const input = targetSpec.inputs.find((port) => port.port === connection.targetHandle);
-    return Boolean(output && input && output.type === input.type);
+    return Boolean(source && target && source.id !== target.id);
   },
 
   onConnect: (connection) => {
     if (!get().isValidConnection(connection)) {
-      set({ toast: '端口类型不匹配，文本只能连文本输入、图片只能连图片输入' });
+      set({ toast: '不能连接到节点自身' });
       return;
     }
-    const { specs, nodes, edges } = get();
-    const target = nodes.find((node) => node.id === connection.target);
-    const inPort = target
-      ? specOf(specs, target.data.kind)?.inputs.find(
-          (port) => port.port === connection.targetHandle,
-        )
-      : undefined;
-    const maxEdges = Math.max(1, inPort?.maxEdges ?? 1);
-
-    // 超出端口上限时保留最新的连线（如参考图端口可连多张，满了先挤掉最早的）
-    const samePort = edges.filter(
+    const { edges } = get();
+    const exists = edges.some(
       (edge) =>
-        edge.target === connection.target && edge.targetHandle === connection.targetHandle,
+        edge.source === connection.source &&
+        edge.sourceHandle === connection.sourceHandle &&
+        edge.target === connection.target &&
+        edge.targetHandle === connection.targetHandle,
     );
-    const others = samePort.filter((edge) => edge.source !== connection.source);
-    const keep = others.slice(Math.max(0, others.length - (maxEdges - 1)));
+    if (exists) return;
 
     set({
       edges: [
-        ...edges.filter((edge) => !samePort.includes(edge)),
-        ...keep,
+        ...edges,
         {
           id: uid('e'),
           source: connection.source,

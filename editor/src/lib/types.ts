@@ -34,6 +34,7 @@ export interface GraphNodeJSON {
     params?: Record<string, unknown>;
     assetUrl?: string;
     title?: string;
+    refUrls?: string[];
   };
 }
 

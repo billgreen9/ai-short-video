@@ -228,7 +228,7 @@ button {
   position: absolute;
   top: calc(100% + 12px);
   right: -190px;
-  width: min(640px, calc(100vw - 24px));
+  width: min(448px, calc(100vw - 24px));
   background: #1c1d22;
   border: 1px solid #2b2d34;
   border-radius: 18px;
@@ -836,13 +836,6 @@ button {
   box-shadow: 0 0 0 2px rgba(10, 11, 13, 0.85);
 }
 
-.tile-title {
-  font-size: 11px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .tile-tags {
   font-size: 10px;
   color: #5b8fd6;
@@ -1174,38 +1167,52 @@ video.preview {
   background: var(--accent);
 }
 
-.port-label {
-  position: absolute;
-  font-size: 10px;
-  color: var(--dim);
-  transform: translateY(-50%);
-  pointer-events: none;
-  background: var(--card);
-  padding: 0 3px;
-  opacity: 0;
-  transition: opacity 0.15s;
-}
-
-.port-label-in {
-  left: 4px;
-}
-
-.port-label-out {
-  right: 4px;
-}
-
-.node-card:hover .port-label,
-.node-card.is-selected .port-label {
-  opacity: 1;
-}
-
 .react-flow__edge-path {
   stroke: #3d4660;
   stroke-width: 1.6;
 }
 
+.react-flow__edge:hover .react-flow__edge-path {
+  stroke: #5b6a92;
+}
+
 .react-flow__edge.selected .react-flow__edge-path {
   stroke: var(--accent);
+}
+
+/* 连线悬停提示：显示源/目标节点，点击跳转 */
+.edge-tip {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  pointer-events: all;
+  background: #1b1f27;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 4px 6px;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
+  white-space: nowrap;
+}
+
+.edge-tip button {
+  background: none;
+  border: none;
+  color: var(--text);
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.edge-tip button:hover {
+  background: #262c3a;
+  color: var(--accent);
+}
+
+.edge-tip-arrow {
+  color: var(--dim);
+  font-size: 11px;
 }
 
 /* ---------------- 底部工具栏（悬浮胶囊，画布底部居中） ---------------- */
@@ -1369,7 +1376,7 @@ video.preview {
   top: 8px;
   right: 8px;
   bottom: 8px;
-  width: 260px;
+  width: 325px;
   max-width: calc(100vw - 80px);
   display: flex;
   flex-direction: column;
@@ -2132,12 +2139,7 @@ button.warn {
 }
 
 .media-frame-empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
   color: #4b5261;
-  font-size: 12px;
 }
 
 .media-frame.is-busy {
@@ -2152,28 +2154,6 @@ button.warn {
   50% {
     border-color: #3a4a70;
   }
-}
-
-.media-hint {
-  position: absolute;
-  left: 50%;
-  bottom: 10px;
-  transform: translateX(-50%);
-  background: rgba(10, 11, 13, 0.78);
-  border: 1px solid var(--border);
-  color: #c6ccdb;
-  font-size: 11px;
-  padding: 3px 10px;
-  border-radius: 999px;
-  white-space: nowrap;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.15s;
-}
-
-.node-card:hover .media-hint,
-.node-card.is-composing .media-hint {
-  opacity: 1;
 }
 
 /* 标题栏：小标 + 可编辑标题 */
@@ -2914,43 +2894,10 @@ button.warn {
   position: relative;
 }
 
-.tile-title {
-  position: relative;
-}
-
 .tile-tags {
   display: flex;
   align-items: center;
   gap: 4px;
-}
-
-.tile-tooltip {
-  position: absolute;
-  top: calc(100% + 6px);
-  left: 0;
-  width: 208px;
-  background: #1b1f27;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 8px 10px;
-  font-size: 11px;
-  line-height: 1.6;
-  color: var(--text);
-  white-space: pre-wrap;
-  word-break: break-word;
-  max-height: 180px;
-  overflow: auto;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.12s;
-  z-index: 45;
-  text-align: left;
-  font-weight: 400;
-}
-
-.tile-title:hover .tile-tooltip {
-  opacity: 1;
-  pointer-events: auto;
 }
 
 .tb-left .panel-toggle {

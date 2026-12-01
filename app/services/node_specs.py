@@ -32,10 +32,7 @@ NODE_SPECS: list[dict] = [
         "type": "image_gen",
         "label": "图片",
         "category": "gen",
-        "inputs": [
-            {"port": "text", "type": "text", "label": "提示词", "required": False, "maxEdges": 1},
-            {"port": "image", "type": "image", "label": "参考图", "required": False, "maxEdges": 8},
-        ],
+        "inputs": [{"port": "in", "type": "any", "label": "输入"}],
         "outputs": [{"port": "image", "type": "image", "label": "图片"}],
         "params": [
             {
@@ -66,10 +63,7 @@ NODE_SPECS: list[dict] = [
         "type": "video_gen",
         "label": "视频",
         "category": "gen",
-        "inputs": [
-            {"port": "image", "type": "image", "label": "图片", "required": False, "maxEdges": 1},
-            {"port": "text", "type": "text", "label": "提示词", "required": False, "maxEdges": 1},
-        ],
+        "inputs": [{"port": "in", "type": "any", "label": "输入"}],
         "outputs": [{"port": "video", "type": "video", "label": "视频"}],
         "params": [
             {
@@ -120,10 +114,7 @@ NODE_SPECS: list[dict] = [
         "type": "timeline",
         "label": "时间线",
         "category": "gen",
-        "inputs": [
-            {"port": "video", "type": "video", "label": "视频片段", "required": True, "maxEdges": 8},
-            {"port": "audio", "type": "audio", "label": "音频", "required": False, "maxEdges": 1},
-        ],
+        "inputs": [{"port": "in", "type": "any", "label": "输入"}],
         "outputs": [{"port": "video", "type": "video", "label": "视频"}],
         "params": [],
         "concurrency": "video",

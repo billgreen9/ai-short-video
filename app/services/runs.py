@@ -66,14 +66,15 @@ def _resolve_upstream(
     for edge in graph.get("edges") or []:
         if edge.get("target") != node["id"]:
             continue
-        port = edge["targetPort"]
         source = node_by_id.get(edge.get("source"))
         if source is None:
             continue
         source_type = source["type"]
         data = source.get("data") or {}
 
+        # 节点只有一个输入端子，逻辑端口按上游类型归类
         if source_type == "text":
+            port = "text"
             value = data.get("prompt") or ""
             entry = {
                 "depends": {"type": "value", "value": value},
@@ -82,6 +83,7 @@ def _resolve_upstream(
             }
 
         elif source_type in ("image_asset", "video_asset", "audio_asset"):
+            port = source_type.rsplit("_", 1)[0]
             value = data.get("assetUrl") or ""
             if not value:
                 return {}, {}, {}, False
@@ -92,6 +94,7 @@ def _resolve_upstream(
             }
 
         else:  # 生成型上游：依赖某一次 run 的产物
+            port = "image" if source_type == "image_gen" else "video"
             run_id = scheduled.get(source["id"])
             if run_id is None:
                 succeeded = latest_succeeded(graph_id, source["id"])
@@ -105,6 +108,19 @@ def _resolve_upstream(
             }
 
         per_port.setdefault(port, []).append(entry)
+
+    # 面板上传的参考图挂在节点数据上（不经画布节点/连线），并入 image 端口
+    node_data = node.get("data") or {}
+    for url in node_data.get("refUrls") or []:
+        if not isinstance(url, str) or not url:
+            continue
+        per_port.setdefault("image", []).append(
+            {
+                "depends": {"type": "value", "value": url},
+                "input": url,
+                "fingerprint": "asset:" + url,
+            }
+        )
 
     depends_on: dict = {}
     inputs: dict = {}

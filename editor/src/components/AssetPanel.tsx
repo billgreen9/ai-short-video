@@ -53,6 +53,7 @@ async function downloadMedia(url: string, name: string) {
 interface AssetItem {
   node: CanvasNode;
   label: string;
+  name: string;
   title: string;
   preview?: string;
   isVideo: boolean;
@@ -152,6 +153,7 @@ export function AssetPanel() {
       return {
         node,
         label: spec?.label ?? node.data.kind,
+        name: (node.data.title ?? '').trim() || (spec?.label ?? node.data.kind),
         title: prompt ? prompt.slice(0, 10) : (spec?.label ?? node.data.kind),
         preview,
         isVideo: node.data.kind === 'video_asset' || run?.output?.kind === 'video',
@@ -164,6 +166,7 @@ export function AssetPanel() {
     if (!keyword) return scoped;
     return scoped.filter(
       (item) =>
+        item.name.includes(keyword) ||
         item.label.includes(keyword) ||
         item.title.includes(keyword) ||
         (item.node.data.prompt ?? '').includes(keyword),
@@ -294,15 +297,9 @@ export function AssetPanel() {
                   </span>
                 )}
               </div>
-              <span className="tile-title">
-                {item.title}
-                {(item.node.data.prompt ?? '').trim().length > 0 && (
-                  <span className="tile-tooltip">{item.node.data.prompt}</span>
-                )}
-              </span>
               <span className="tile-tags">
-                <TypeIcon kind={item.node.data.kind} size={12} />
-                {item.label} · {STATUS_SHORT[item.status] ?? item.status}
+                <TypeIcon kind={item.node.data.kind} size={18} />
+                {item.name} · {STATUS_SHORT[item.status] ?? item.status}
               </span>
             </div>
             {!batchMode && (

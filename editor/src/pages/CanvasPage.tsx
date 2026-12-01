@@ -6,6 +6,7 @@ import {
   ReactFlowProvider,
   useReactFlow,
   useViewport,
+  type EdgeTypes,
   type NodeTypes,
 } from '@xyflow/react';
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
@@ -13,6 +14,7 @@ import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPoi
 import * as api from '../lib/api';
 import { AiChatDrawer } from '../components/AiChatDrawer';
 import { AssetPanel } from '../components/AssetPanel';
+import { CanvasEdge } from '../components/CanvasEdge';
 import { CanvasNode } from '../components/CanvasNode';
 import { MediaComposer } from '../components/MediaComposer';
 import { NodeRail } from '../components/NodeRail';
@@ -28,6 +30,7 @@ import {
 import { useEditorStore, type CanvasNode as CanvasNodeType } from '../store/editorStore';
 
 const nodeTypes = { canvas: CanvasNode } as unknown as NodeTypes;
+const edgeTypes = { canvas: CanvasEdge } as unknown as EdgeTypes;
 
 function Flow() {
   const nodes = useEditorStore((state) => state.nodes);
@@ -202,6 +205,8 @@ function Flow() {
         nodes={nodes}
         edges={showEdges ? edges : []}
         nodeTypes={nodeTypes}
+        edgeTypes={edgeTypes}
+        defaultEdgeOptions={{ type: 'canvas' }}
         onNodesChange={onNodesChange}
         onEdgesChange={onEdgesChange}
         onConnect={onConnect}
