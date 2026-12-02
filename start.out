@@ -1,0 +1,30 @@
+[run] 安装后端依赖
+
+[notice] A new release of pip is available: 24.2 -> 26.3
+[notice] To update, run: pip install --upgrade pip
+[run] 构建前端并监听 editor/src 变更
+
+> ai-short-video-editor@0.1.0 build
+> tsc --noEmit && vite build
+
+vite v5.4.21 building for production...
+transforming...
+✓ 73 modules transformed.
+rendering chunks...
+computing gzip size...
+../static/editor/index.html                   0.41 kB │ gzip:   0.31 kB
+../static/editor/assets/index-VwO7ynKw.css   55.38 kB │ gzip:  10.33 kB
+../static/editor/assets/index-CqhYvf4F.js   406.96 kB │ gzip: 131.80 kB
+✓ built in 432ms
+[run] 停止已有服务 (PID 53942)
+./start.sh: line 106: 55623 Terminated: 15          ( cd editor && exec ./node_modules/.bin/vite build --watch --logLevel warn ) >> "$WATCH_LOG" 2>&1
+[run] 停止旧 worker (PID 53940)
+[run] 启动执行 worker
+============================================
+  ai-short-video 启动中
+  访问地址: http://localhost:8010/editor/
+  监听端口: 8010
+  热更新: 开（后端自动重载 / 前端自动重建）
+  前端开发: cd editor && ./start.sh  (8011, HMR)
+============================================
+[run] 日志: app.log / worker.log / vite-watch.log

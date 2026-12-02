@@ -26,6 +26,7 @@ export interface CanvasNodeData extends Record<string, unknown> {
   assetUrl?: string;
   title?: string;
   refUrls?: string[];
+  selectedRunId?: number;
 }
 
 export type CanvasNode = Node<CanvasNodeData, 'canvas'>;
@@ -40,12 +41,14 @@ interface EditorState {
   edges: Edge[];
   viewport: { x: number; y: number; zoom: number };
   runs: Record<string, NodeRunState>;
+  histories: Record<string, RunPayload[]>;
   saving: 'idle' | 'saving' | 'saved' | 'conflict';
   loading: boolean;
   sseSince: string | null;
   toast: string | null;
   pendingNodeDelete: CanvasNode | null;
   pendingDeleteIds: string[];
+  pendingRegenerateId: string | null;
   connectFrom: { source: string; sourceHandle: string } | null;
   assetPickerFor: string | null;
   pickSourceFor: string | null;
@@ -74,7 +77,12 @@ interface EditorState {
   save: () => Promise<void>;
   refreshRuns: () => Promise<void>;
   applyRun: (payload: RunPayload) => void;
-  runNode: (id: string) => Promise<void>;
+  loadHistory: (id: string) => Promise<RunPayload[]>;
+  deleteVersion: (id: string, runId: number, deleteFiles?: boolean) => Promise<boolean>;
+  runNode: (id: string, force?: boolean) => Promise<void>;
+  requestRunNode: (id: string) => void;
+  cancelRegenerate: () => void;
+  confirmRegenerate: () => Promise<void>;
   runAll: () => Promise<void>;
   setToast: (message: string | null) => void;
   requestDeleteNode: (id: string) => void;
@@ -85,7 +93,7 @@ interface EditorState {
   cancelConnect: () => void;
   completeConnect: (target: string, targetHandle: string) => void;
   cancelDeleteNode: () => void;
-  confirmDeleteNode: () => void;
+  confirmDeleteNode: (deleteFromCloud?: boolean) => Promise<void>;
   openAssetPicker: (id: string) => void;
   closeAssetPicker: () => void;
   startPickSource: (id: string) => void;
@@ -136,6 +144,7 @@ function toFlowNodes(graph: GraphJSON): CanvasNode[] {
       assetUrl: node.data?.assetUrl,
       title: node.data?.title,
       refUrls: node.data?.refUrls,
+      selectedRunId: node.data?.selectedRunId,
     },
   }));
 }
@@ -168,6 +177,7 @@ function toGraphJSON(
         ...(node.data.assetUrl ? { assetUrl: node.data.assetUrl } : {}),
         ...(node.data.title ? { title: node.data.title } : {}),
         ...(node.data.refUrls?.length ? { refUrls: node.data.refUrls } : {}),
+        ...(node.data.selectedRunId ? { selectedRunId: node.data.selectedRunId } : {}),
       },
     })),
     edges: edges.map((edge) => ({
@@ -202,12 +212,14 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
   edges: [],
   viewport: DEFAULT_VIEWPORT,
   runs: {},
+  histories: {},
   saving: 'idle',
   loading: false,
   sseSince: null,
   toast: null,
   pendingNodeDelete: null,
   pendingDeleteIds: [],
+  pendingRegenerateId: null,
   connectFrom: null,
   assetPickerFor: null,
   pickSourceFor: null,
@@ -227,23 +239,47 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
 
   cancelDeleteNode: () => set({ pendingDeleteIds: [], pendingNodeDelete: null }),
 
-  confirmDeleteNode: () => {
+  confirmDeleteNode: async (deleteFromCloud = false) => {
     const ids = get().pendingDeleteIds;
     if (!ids.length) return;
+    const graphId = get().graphId;
+    const assetUrls = ids
+      .map((id) => get().nodes.find((node) => node.id === id)?.data.assetUrl)
+      .filter((url): url is string => Boolean(url));
     const runs = { ...get().runs };
-    ids.forEach((id) => delete runs[id]);
+    const histories = { ...get().histories };
+    ids.forEach((id) => {
+      delete runs[id];
+      delete histories[id];
+    });
+    const doneText = ids.length > 1 ? `已删除 ${ids.length} 个节点` : '节点已删除';
     set({
       nodes: get().nodes.filter((item) => !ids.includes(item.id)),
       edges: get().edges.filter(
         (edge) => !ids.includes(edge.source) && !ids.includes(edge.target),
       ),
       runs,
+      histories,
       pendingDeleteIds: [],
       pendingNodeDelete: null,
       composerFor: ids.includes(get().composerFor ?? '') ? null : get().composerFor,
-      toast: ids.length > 1 ? `已删除 ${ids.length} 个节点` : '节点已删除',
+      pendingRegenerateId: ids.includes(get().pendingRegenerateId ?? '')
+        ? null
+        : get().pendingRegenerateId,
+      toast: doneText,
     });
     scheduleSave(get);
+    if (!deleteFromCloud || !graphId) return;
+    // 节点已移除，云盘文件异步清理；失败只提示，不回滚
+    let failed = 0;
+    for (const id of ids) {
+      try {
+        await api.purgeNodeFiles(graphId, id, assetUrls);
+      } catch {
+        failed += 1;
+      }
+    }
+    if (failed) set({ toast: `${doneText}，${failed} 个节点的云盘文件删除失败` });
   },
 
   duplicateNodes: (ids) => {
@@ -407,8 +443,10 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
         edges: toFlowEdges(detail.graph),
         viewport: detail.graph.viewport ?? DEFAULT_VIEWPORT,
         runs: {},
+        histories: {},
         nodeMenuId: null,
         pendingDeleteIds: [],
+        pendingRegenerateId: null,
         connectFrom: null,
         composerFor: null,
         saving: 'idle',
@@ -435,6 +473,8 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
       nodes: [],
       edges: [],
       runs: {},
+      histories: {},
+      pendingRegenerateId: null,
       viewport: DEFAULT_VIEWPORT,
       composerFor: null,
       saving: 'idle',
@@ -625,6 +665,7 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
         output: item.output ?? null,
         error: item.error ?? null,
         elapsedMs: item.elapsed_ms ?? null,
+        historyCount: item.history_count ?? 0,
       };
     }
     set({ runs, sseSince: data.server_time });
@@ -632,22 +673,80 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
 
   applyRun: (payload) => {
     const status = payload.status as RunStatus;
+    const previous = get().runs[payload.node_id];
+    const becameSucceeded = status === 'succeeded' && previous?.status !== 'succeeded';
+    const historyCount =
+      payload.history_count ??
+      (previous?.historyCount ?? 0) + (becameSucceeded ? 1 : 0);
+    let histories = get().histories;
+    if (becameSucceeded && histories[payload.node_id]) {
+      // 出现新的完成版本，让版本列表在下次打开时重新拉取
+      histories = { ...histories };
+      delete histories[payload.node_id];
+    }
     set({
+      histories,
       runs: {
         ...get().runs,
         [payload.node_id]: {
           nodeId: payload.node_id,
           runId: payload.run_id,
           status,
-          output: payload.output ?? get().runs[payload.node_id]?.output ?? null,
+          output: payload.output ?? previous?.output ?? null,
           error: payload.error ?? null,
-          elapsedMs: payload.elapsed_ms ?? get().runs[payload.node_id]?.elapsedMs ?? null,
+          elapsedMs: payload.elapsed_ms ?? previous?.elapsedMs ?? null,
+          historyCount,
         },
       },
     });
   },
 
-  runNode: async (id) => {
+  loadHistory: async (id) => {
+    const cached = get().histories[id];
+    if (cached) return cached;
+    const graphId = get().graphId;
+    if (!graphId) return [];
+    try {
+      const data = await api.nodeHistory(graphId, id);
+      set({ histories: { ...get().histories, [id]: data.items } });
+      return data.items;
+    } catch (error) {
+      set({ toast: (error as Error).message });
+      return [];
+    }
+  },
+
+  deleteVersion: async (id, runId, deleteFiles = false) => {
+    const graphId = get().graphId;
+    if (!graphId) return false;
+    try {
+      const result = await api.deleteRunVersion(graphId, id, runId, deleteFiles);
+      const state = get();
+      const node = state.nodes.find((item) => item.id === id);
+      if (node?.data.selectedRunId === runId) {
+        get().updateNodeData(id, { selectedRunId: undefined });
+      }
+      const histories = { ...state.histories };
+      if (histories[id]) histories[id] = histories[id].filter((item) => item.run_id !== runId);
+      const runs = { ...state.runs };
+      if (runs[id]) runs[id] = { ...runs[id], historyCount: result.remaining };
+      set({
+        histories,
+        runs,
+        toast:
+          deleteFiles && result.file_deleted === false
+            ? '已删除该版本，云盘文件删除失败'
+            : '已删除该版本',
+      });
+      await get().refreshRuns();
+      return true;
+    } catch (error) {
+      set({ toast: (error as Error).message });
+      return false;
+    }
+  },
+
+  runNode: async (id, force = false) => {
     const graphId = get().graphId;
     if (!graphId) return;
     // 后端按数据库中已保存的画布执行，先落盘未保存的编辑（如提示词）
@@ -656,22 +755,58 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
       saveTimer = null;
       await get().save();
     }
+    if (force) {
+      // 重新生成后默认展示最新版本
+      const node = get().nodes.find((item) => item.id === id);
+      if (node?.data.selectedRunId) get().updateNodeData(id, { selectedRunId: undefined });
+    }
     try {
-      const result = await api.runNode(graphId, id);
+      const result = await api.runNode(graphId, id, force);
       if (result.skipped) {
         await get().refreshRuns();
-        set({ toast: '输入未变化，已复用上次生成结果' });
+        const active = result.status === 'pending' || result.status === 'running';
+        set({
+          toast: active ? '该节点已有任务在执行，已为你接管进度' : '输入未变化，已复用上次生成结果',
+        });
         return;
       }
+      // 生成过程中保留上一次的产物作预览，任务完成后再由新结果接管
+      const previous = get().runs[id];
       set({
         runs: {
           ...get().runs,
-          [id]: { nodeId: id, runId: result.run_id, status: 'pending' },
+          [id]: {
+            nodeId: id,
+            runId: result.run_id,
+            status: 'pending',
+            output: previous?.output ?? null,
+            error: null,
+            elapsedMs: null,
+            historyCount: previous?.historyCount ?? 0,
+          },
         },
       });
     } catch (error) {
       set({ toast: (error as Error).message });
     }
+  },
+
+  requestRunNode: (id) => {
+    const run = get().runs[id];
+    if (run?.status === 'pending' || run?.status === 'running') return;
+    if (run?.status === 'succeeded' || (run?.historyCount ?? 0) > 0) {
+      set({ pendingRegenerateId: id });
+      return;
+    }
+    void get().runNode(id);
+  },
+
+  cancelRegenerate: () => set({ pendingRegenerateId: null }),
+
+  confirmRegenerate: async () => {
+    const id = get().pendingRegenerateId;
+    set({ pendingRegenerateId: null });
+    if (id) await get().runNode(id, true);
   },
 
   runAll: async () => {

@@ -3,6 +3,7 @@ import logging
 import os
 import signal
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 from psycopg.types.json import Jsonb
@@ -10,6 +11,7 @@ from psycopg.types.json import Jsonb
 from .. import config, db
 from ..services import queue
 from ..services.executor import (
+    MINIMAX_ENGINE,
     complete_minimax_run,
     execute_run,
     is_minimax_run,
@@ -36,6 +38,8 @@ logging.basicConfig(
 log = logging.getLogger("worker")
 
 _running = True
+_executor: ThreadPoolExecutor | None = None
+_futures: set[Future] = set()
 
 
 def _stop(signum, frame):  # noqa: ARG001
@@ -60,10 +64,38 @@ def _dependencies_state(run: dict) -> tuple[str, str]:
 
 
 def _concurrency_group(run: dict) -> str:
-    from ..services.node_specs import get_spec
+    """本地模型共用一个槽位；外部供应商每家一个并发；ffmpeg 独立。"""
+    node_type = run.get("node_type")
+    params = run.get("params") or {}
+    if node_type == "image_gen":
+        return "local_image"
+    if node_type == "video_gen":
+        engine = str(params.get("engine") or "ffmpeg")
+        if engine == MINIMAX_ENGINE:
+            return "minimax"
+        if engine == "volcano":
+            return "volcano"
+        if engine == "flux":
+            # 视频 flux 引擎同样占用本机 FLUX 模型
+            return "local_image"
+        return "ffmpeg"
+    if node_type == "timeline":
+        return "ffmpeg"
+    return "default"
 
-    spec = get_spec(run["node_type"])
-    return (spec or {}).get("concurrency", "default")
+
+def _minimax_inflight(run_id: int) -> bool:
+    """MiniMax 同一时刻只允许一个远端任务在飞（提交后需等轮询完成）。"""
+    row = db.fetch_one(
+        """
+        SELECT 1 AS busy FROM sv_node_run
+        WHERE status = 'running' AND node_type = 'video_gen'
+          AND params->>'engine' = %s AND id <> %s
+        LIMIT 1
+        """,
+        (MINIMAX_ENGINE, run_id),
+    )
+    return row is not None
 
 
 def _elapsed_ms(run: dict) -> int | None:
@@ -135,14 +167,21 @@ def _handle(run: dict) -> None:
         return
 
     group = _concurrency_group(run)
+    if group == "minimax" and _minimax_inflight(run["id"]):
+        return  # 上一单 MiniMax 仍在执行，等它结束再提交
     if not queue.try_acquire(group):
         return
 
+    claimed = claim_run(run["id"])
+    if claimed is None:
+        queue.release(group)
+        return
+    assert _executor is not None
+    _futures.add(_executor.submit(_execute_claimed, claimed, group, time.time()))
+
+
+def _execute_claimed(claimed: dict, group: str, started: float) -> None:
     try:
-        claimed = claim_run(run["id"])
-        if claimed is None:
-            return
-        started = time.time()
         if is_minimax_run(claimed):
             try:
                 task_id = submit_minimax_run(claimed)
@@ -179,11 +218,24 @@ def _handle(run: dict) -> None:
         queue.release(group)
 
 
+def _reap_futures() -> None:
+    for future in [item for item in _futures if item.done()]:
+        _futures.discard(future)
+        exc = future.exception()
+        if exc is not None:
+            log.warning("执行线程异常: %s", exc)
+
+
 def main() -> None:
+    global _executor
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
 
     db.init_pool()
+    queue.reset_all()
+    _executor = ThreadPoolExecutor(
+        max_workers=config.WORKER_MAX_WORKERS, thread_name_prefix="run"
+    )
     pid_file = os.path.join(config.PROJECT_ROOT, ".worker.pid")
     with open(pid_file, "w", encoding="utf-8") as fh:
         fh.write(str(os.getpid()))
@@ -201,6 +253,7 @@ def main() -> None:
                     if not _running:
                         break
                     _handle(run)
+                _reap_futures()
             except Exception as exc:  # noqa: BLE001
                 log.exception("worker 轮询异常: %s", exc)
                 time.sleep(2)
@@ -209,6 +262,7 @@ def main() -> None:
             if _running:
                 time.sleep(config.WORKER_POLL_SECONDS)
     finally:
+        _executor.shutdown(wait=True, cancel_futures=True)
         if os.path.exists(pid_file):
             os.remove(pid_file)
         log.info("worker 已退出")

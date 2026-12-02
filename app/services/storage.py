@@ -1,13 +1,19 @@
-"""媒体探测与 asset-store 上传"""
+"""媒体探测与 asset-store 上传/删除"""
 import json
+import logging
 import mimetypes
 import os
 import subprocess
+from urllib.parse import urlparse
 
 import requests
 
 from .. import config
 from ..errors import ApiError
+
+log = logging.getLogger(__name__)
+
+ASSET_ACCESS_MARKER = "/api/v1/files/access/"
 
 
 def probe_media(path: str) -> dict:
@@ -81,3 +87,40 @@ def upload_file(path: str, prefix: str | None = None) -> dict:
     if not direct:
         raise ApiError("ASSET_UPLOAD_FAILED", "素材上传返回缺少 url", 502)
     return {"url": direct, "size": payload.get("size"), "content_type": payload.get("content_type")}
+
+
+def delete_file_by_url(url: str | None) -> bool:
+    """删除云盘 access 地址对应的对象；非云盘地址/已不存在视为无需删除。"""
+    if not url:
+        return False
+    parsed = urlparse(url)
+    if ASSET_ACCESS_MARKER not in parsed.path:
+        return False
+    key = parsed.path.split(ASSET_ACCESS_MARKER, 1)[1].strip("/")
+    if not key:
+        return False
+
+    # access 路径可能带 .{suffix} 后缀，而 S3 key 通常不含后缀，两种都尝试
+    candidates = [key]
+    base, dot, suffix = key.rpartition(".")
+    if dot and "/" not in suffix:
+        candidates.append(base)
+
+    for candidate in candidates:
+        try:
+            response = requests.post(
+                f"{config.ASSET_STORE_BASE}/api/v1/files/delete",
+                params={"id": candidate},
+                timeout=30,
+            )
+        except requests.RequestException as exc:
+            log.warning("云盘文件删除失败 %s: %s", candidate, exc)
+            return False
+        if response.status_code == 200:
+            return True
+        if response.status_code != 404:
+            log.warning(
+                "云盘文件删除失败 %s: %s %s", candidate, response.status_code, response.text[:200]
+            )
+            return False
+    return False

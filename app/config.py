@@ -49,6 +49,8 @@ IMAGE_SERVICE_HOME = os.environ.get(
     "IMAGE_SERVICE_HOME", os.path.expanduser("~/tools/qwen-image2.1")
 )
 IMAGE_START_WAIT = int(os.environ.get("IMAGE_START_WAIT", "240"))
+# 本地 generations 端点不传 steps 会 500，这里兜底一个默认推理步数
+IMAGE_STEPS = int(os.environ.get("IMAGE_STEPS", "8"))
 
 # ---- 媒体处理 ----
 FFMPEG_BIN = os.environ.get("FFMPEG_BIN", "/Users/liuquan/.local/bin/ffmpeg")
@@ -73,6 +75,11 @@ ARK_VIDEO_MODEL = os.environ.get("ARK_VIDEO_MODEL", "doubao-seedance-1-0-pro-250
 ARK_VIDEO_TIMEOUT = int(os.environ.get("ARK_VIDEO_TIMEOUT", "900"))
 ARK_VIDEO_POLL_SECONDS = float(os.environ.get("ARK_VIDEO_POLL_SECONDS", "3"))
 
+# ---- 火山方舟提示词翻译（flux 引擎要求英文提示词）----
+ARK_PROMPT_API_KEY = os.environ.get("ARK_PROMPT_API_KEY", "") or ARK_API_KEY
+ARK_PROMPT_MODEL = os.environ.get("ARK_PROMPT_MODEL", "doubao-seed-2-1-pro-260915")
+ARK_PROMPT_TIMEOUT = int(os.environ.get("ARK_PROMPT_TIMEOUT", "60"))
+
 # ---- MiniMax H3（官方异步视频生成接口）----
 MINIMAX_API_KEY = os.environ.get("MINIMAX_API_KEY", "")
 MINIMAX_BASE_URL = os.environ.get("MINIMAX_BASE_URL", "https://api.minimax.cn").rstrip("/")
@@ -81,15 +88,18 @@ MINIMAX_VIDEO_TIMEOUT = int(os.environ.get("MINIMAX_VIDEO_TIMEOUT", "3600"))
 MINIMAX_VIDEO_POLL_SECONDS = float(os.environ.get("MINIMAX_VIDEO_POLL_SECONDS", "10"))
 
 # ---- 执行引擎 ----
-# 各并发分组的最大并行数（本机图片模型单实例，图片组只能 1）
+# 并发分组上限：本地模型（flux/qwen 图片与 flux 视频引擎）共用一个槽位；
+# 外部供应商每家一个并发；ffmpeg 本机合成独立成组。
 NODE_CONCURRENCY = {
-    "image": int(os.environ.get("CONCURRENCY_IMAGE", "1")),
-    "video": int(os.environ.get("CONCURRENCY_VIDEO", "2")),
-    "text": int(os.environ.get("CONCURRENCY_TEXT", "4")),
-    "asset": int(os.environ.get("CONCURRENCY_ASSET", "4")),
+    "local_image": int(os.environ.get("CONCURRENCY_LOCAL_IMAGE", "1")),
+    "minimax": int(os.environ.get("CONCURRENCY_MINIMAX", "1")),
+    "volcano": int(os.environ.get("CONCURRENCY_VOLCANO", "1")),
+    "ffmpeg": int(os.environ.get("CONCURRENCY_FFMPEG", "1")),
 }
+# worker 线程池大小（>= 各分组上限之和即可）
+WORKER_MAX_WORKERS = int(os.environ.get("WORKER_MAX_WORKERS", "6"))
 SEM_KEY_PREFIX = "sv:sem:"
-SEM_TTL_SECONDS = int(os.environ.get("SEM_TTL_SECONDS", "900"))
+SEM_TTL_SECONDS = int(os.environ.get("SEM_TTL_SECONDS", "7200"))
 WORKER_POLL_SECONDS = float(os.environ.get("WORKER_POLL_SECONDS", "1.0"))
 WORKER_BATCH = int(os.environ.get("WORKER_BATCH", "20"))
 # running 超过该时长视为任务中断

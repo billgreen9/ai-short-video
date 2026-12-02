@@ -6,6 +6,7 @@ from psycopg.types.json import Jsonb
 
 from .. import db, config
 from ..errors import ApiError
+from . import storage
 from .graph import build_fingerprint, topo_order, validate_graph
 from .node_specs import GENERATIVE_TYPES
 
@@ -37,8 +38,99 @@ def latest_succeeded(graph_id: int, node_id: str) -> dict | None:
     )
 
 
+def succeeded_counts(graph_id: int) -> dict[str, int]:
+    rows = db.fetch_all(
+        """
+        SELECT node_id, COUNT(*) AS cnt
+        FROM sv_node_run
+        WHERE graph_id = %s AND status = 'succeeded'
+        GROUP BY node_id
+        """,
+        (graph_id,),
+    )
+    return {row["node_id"]: int(row["cnt"]) for row in rows}
+
+
+def succeeded_runs(graph_id: int, node_id: str, limit: int = 40) -> list[dict]:
+    return db.fetch_all(
+        """
+        SELECT * FROM sv_node_run
+        WHERE graph_id = %s AND node_id = %s AND status = 'succeeded'
+        ORDER BY id DESC
+        LIMIT %s
+        """,
+        (graph_id, node_id, limit),
+    )
+
+
+def delete_succeeded_run(
+    graph_id: int, node_id: str, run_id: int, delete_files: bool = False
+) -> dict:
+    """删除历史版本（仅成功产物），可选同步删除云盘文件。"""
+    row = db.fetch_one(
+        "SELECT id, status, output FROM sv_node_run WHERE id = %s AND graph_id = %s AND node_id = %s",
+        (run_id, graph_id, node_id),
+    )
+    if row is None or row["status"] != "succeeded":
+        raise ApiError("RUN_NOT_FOUND", "版本不存在或不可删除", 404)
+    file_deleted = None
+    if delete_files:
+        output = row.get("output") or {}
+        url = output.get("url") if isinstance(output, dict) else None
+        file_deleted = storage.delete_file_by_url(url) if url else False
+    db.execute("DELETE FROM sv_node_run WHERE id = %s", (run_id,))
+    count = db.fetch_one(
+        """
+        SELECT COUNT(*) AS cnt FROM sv_node_run
+        WHERE graph_id = %s AND node_id = %s AND status = 'succeeded'
+        """,
+        (graph_id, node_id),
+    )
+    return {"remaining": int(count["cnt"]) if count else 0, "file_deleted": file_deleted}
+
+
+def purge_node_files(
+    graph_id: int, graph: dict, node_id: str, extra_urls: list[str] | None = None
+) -> dict:
+    """删除节点关联的云盘文件：素材地址 + 所有成功版本的产物。"""
+    urls: set[str] = set()
+    node = next((item for item in graph.get("nodes", []) if item.get("id") == node_id), None)
+    asset_url = ((node or {}).get("data") or {}).get("assetUrl")
+    if isinstance(asset_url, str) and asset_url:
+        urls.add(asset_url)
+    for url in extra_urls or []:
+        if isinstance(url, str) and url:
+            urls.add(url)
+    rows = db.fetch_all(
+        """
+        SELECT output FROM sv_node_run
+        WHERE graph_id = %s AND node_id = %s AND status = 'succeeded'
+        """,
+        (graph_id, node_id),
+    )
+    for row in rows:
+        output = row.get("output") or {}
+        url = output.get("url") if isinstance(output, dict) else None
+        if isinstance(url, str) and url:
+            urls.add(url)
+    deleted = sum(1 for url in urls if storage.delete_file_by_url(url))
+    return {"requested": len(urls), "deleted": deleted}
+
+
 def get_run(run_id: int) -> dict | None:
     return db.fetch_one("SELECT * FROM sv_node_run WHERE id = %s", (run_id,))
+
+
+def active_run_for_node(node_id: str) -> dict | None:
+    """同一节点同一时刻只允许一个任务排队/执行。"""
+    return db.fetch_one(
+        """
+        SELECT * FROM sv_node_run
+        WHERE node_id = %s AND status IN ('pending', 'running')
+        ORDER BY id DESC LIMIT 1
+        """,
+        (node_id,),
+    )
 
 
 def changed_runs_since(graph_id: int, since: datetime) -> list[dict]:
@@ -53,6 +145,22 @@ def changed_runs_since(graph_id: int, since: datetime) -> list[dict]:
 
 
 # ---------------------------------------------------------------- 依赖解析
+def _selected_run_id(graph_id: int, source: dict) -> int | None:
+    """上游节点手动指定的默认版本：必须是该节点成功完成的历史 run。"""
+    selected = (source.get("data") or {}).get("selectedRunId")
+    if not isinstance(selected, int) or isinstance(selected, bool):
+        return None
+    row = get_run(selected)
+    if (
+        row is None
+        or row["graph_id"] != graph_id
+        or row["node_id"] != source["id"]
+        or row["status"] != "succeeded"
+    ):
+        return None
+    return int(selected)
+
+
 def _resolve_upstream(
     graph_id: int, graph: dict, node: dict, scheduled: dict[str, int]
 ) -> tuple[dict, dict, dict, bool]:
@@ -96,6 +204,8 @@ def _resolve_upstream(
         else:  # 生成型上游：依赖某一次 run 的产物
             port = "image" if source_type == "image_gen" else "video"
             run_id = scheduled.get(source["id"])
+            if run_id is None:
+                run_id = _selected_run_id(graph_id, source)
             if run_id is None:
                 succeeded = latest_succeeded(graph_id, source["id"])
                 if succeeded is None:
@@ -186,6 +296,11 @@ def create_single_run(graph_id: int, graph: dict, node_id: str, force: bool = Fa
     if node["type"] not in GENERATIVE_TYPES:
         raise ApiError("INVALID_NODE", "该节点没有生成能力", 400)
 
+    # 同一节点已在排队/执行：直接复用现有任务，不再建新单
+    active = active_run_for_node(node_id)
+    if active is not None:
+        return active, True
+
     depends_on, inputs, fingerprint_ids, ready = _resolve_upstream(graph_id, graph, node, {})
     if not ready:
         raise ApiError("UPSTREAM_NOT_READY", "上游节点还没有可用产物，请先生成上游", 409)
@@ -209,6 +324,8 @@ def plan_graph_run(graph_id: int, graph: dict, group_id: str) -> list[dict]:
     for node_id in topo_order(graph):
         node = node_by_id[node_id]
         if node["type"] not in GENERATIVE_TYPES:
+            continue
+        if active_run_for_node(node_id) is not None:
             continue
 
         depends_on, inputs, fingerprint_ids, ready = _resolve_upstream(
@@ -243,12 +360,17 @@ def pending_runs(limit: int) -> list[dict]:
 
 
 def claim_run(run_id: int) -> dict | None:
+    # 同一节点已有执行中的任务时不允许再认领，保证节点级互斥
     return db.fetch_one(
         """
-        UPDATE sv_node_run
+        UPDATE sv_node_run AS r
         SET status = 'running', started_at = now(), updated_at = now()
-        WHERE id = %s AND status = 'pending'
-        RETURNING *
+        WHERE r.id = %s AND r.status = 'pending'
+          AND NOT EXISTS (
+            SELECT 1 FROM sv_node_run o
+            WHERE o.node_id = r.node_id AND o.status = 'running'
+          )
+        RETURNING r.*
         """,
         (run_id,),
     )

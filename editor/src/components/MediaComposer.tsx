@@ -34,6 +34,7 @@ const OPTION_LABELS: Record<string, string> = {
   pan_down: '下移',
   flux: 'Flux 本地',
   volcano: '火山方舟',
+  minimax_h3: 'MiniMax H3',
   ffmpeg: 'ffmpeg',
   'qwen-image2.1': 'Qwen Image 2.1',
 };
@@ -71,7 +72,7 @@ export function MediaComposer() {
   const specs = useEditorStore((state) => state.specs);
   const runs = useEditorStore((state) => state.runs);
   const updateNodeData = useEditorStore((state) => state.updateNodeData);
-  const runNode = useEditorStore((state) => state.runNode);
+  const requestRunNode = useEditorStore((state) => state.requestRunNode);
   const closeComposer = useEditorStore((state) => state.closeComposer);
   const attachReference = useEditorStore((state) => state.attachReference);
   const removeEdge = useEditorStore((state) => state.removeEdge);
@@ -88,6 +89,8 @@ export function MediaComposer() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const settingsRef = useRef<HTMLDivElement>(null);
   const [refMenuOpen, setRefMenuOpen] = useState(false);
+  const [refTip, setRefTip] = useState(false);
+  const refTipTimer = useRef<number | undefined>(undefined);
   const refMenuRef = useRef<HTMLDivElement>(null);
   const refAddRef = useRef<HTMLButtonElement>(null);
   const internalNode = useInternalNode(composerFor ?? '');
@@ -96,7 +99,16 @@ export function MediaComposer() {
   useEffect(() => {
     setSettingsOpen(false);
     setRefMenuOpen(false);
+    setRefTip(false);
   }, [composerFor]);
+
+  useEffect(() => () => window.clearTimeout(refTipTimer.current), []);
+
+  const showRefTip = () => {
+    setRefTip(true);
+    window.clearTimeout(refTipTimer.current);
+    refTipTimer.current = window.setTimeout(() => setRefTip(false), 2600);
+  };
 
   useEffect(() => {
     if (!refMenuOpen) return;
@@ -144,8 +156,8 @@ export function MediaComposer() {
 
   // 面板紧贴在节点卡片下方，随画布平移/缩放
   const position = internalNode?.position ?? node.position;
-  const nodeWidth = internalNode?.measured?.width ?? 228;
-  const nodeHeight = internalNode?.measured?.height ?? 380;
+  const nodeWidth = internalNode?.measured?.width ?? 285;
+  const nodeHeight = internalNode?.measured?.height ?? 520;
   const anchorX = viewport.x + (position.x + nodeWidth / 2) * viewport.zoom;
   const anchorY = viewport.y + (position.y + nodeHeight) * viewport.zoom + 10;
   const left = Math.min(
@@ -178,11 +190,6 @@ export function MediaComposer() {
 
   const setParam = (key: string, value: string | number) => {
     updateNodeData(id, { params: { ...node.data.params, [key]: value } });
-  };
-
-  const generate = () => {
-    if (busy) return;
-    void runNode(id);
   };
 
   const engine = String(node.data.params?.engine ?? 'ffmpeg');
@@ -225,6 +232,83 @@ export function MediaComposer() {
     '1080P': '1080×1920',
   };
   const videoDuration = Number(node.data.params?.duration ?? 5);
+
+  // ---- 各模型/引擎的真实能力边界：参考图数量、时长、分辨率 ----
+  const REF_LIMIT: Record<string, number> = {
+    'qwen-image2.1': 1,
+    minimax_h3: 2,
+    volcano: 1,
+    ffmpeg: 1,
+  };
+  const refLimit = isVideo
+    ? REF_LIMIT[engine] ?? 1
+    : REF_LIMIT[model] ?? Number.POSITIVE_INFINITY;
+  const refAtLimit = refTotal >= refLimit;
+  let refLimitReason = '';
+  if (isVideo) {
+    if (engine === 'minimax_h3') refLimitReason = 'MiniMax H3 最多 2 张参考图（首帧 / 尾帧）';
+    else if (engine === 'volcano') refLimitReason = '火山引擎仅使用 1 张参考图（首帧）';
+    else if (engine === 'ffmpeg') refLimitReason = 'ffmpeg 引擎仅使用 1 张参考图';
+  } else if (model === 'qwen-image2.1') {
+    refLimitReason = 'Qwen Image 2.1 仅支持 1 张参考图，切换 Flux 可上传多张';
+  }
+
+  const refRoleOf = (index: number): string => {
+    if (isVideo) {
+      if (engine === 'minimax_h3') return ['首帧', '尾帧'][index] ?? '超出';
+      return index === 0 ? (engine === 'ffmpeg' ? '源图' : '首帧') : '不使用';
+    }
+    if (model === 'qwen-image2.1') return index === 0 ? '' : '不使用';
+    return refTotal > 1 ? `image ${index + 1}` : '';
+  };
+
+  const MINIMAX_RESOLUTIONS = ['768P', '2K'];
+  const VOLCANO_RESOLUTIONS = ['480P', '720P', '1080P'];
+  const minimax = isVideo && engine === 'minimax_h3';
+  // 画布里旧参数（480P/720P/1080P）对 H3 不是有效档位，展示为实际提交的 768P
+  const shownResolution = minimax && !MINIMAX_RESOLUTIONS.includes(videoResolution)
+    ? '768P'
+    : isVideo && engine === 'volcano' && !VOLCANO_RESOLUTIONS.includes(videoResolution)
+      ? videoResolution === '2K'
+        ? '1080P'
+        : '720P'
+      : videoResolution;
+  const resolutionOptions = (videoResolutionParam?.options ?? []).filter((value) => {
+    const key = String(value);
+    if (!isVideo) return true;
+    if (minimax) return MINIMAX_RESOLUTIONS.includes(key);
+    if (engine === 'volcano') return VOLCANO_RESOLUTIONS.includes(key);
+    return true;
+  });
+  const shownDuration = minimax ? Math.min(15, Math.max(4, Math.round(videoDuration))) : videoDuration;
+  const durationRange = minimax ? { min: 4, max: 15 } : { min: 3, max: 10 };
+  // Seedance 参考图场景不支持 1080p
+  const volcano1080Blocked = isVideo && engine === 'volcano' && refTotal > 0 && shownResolution === '1080P';
+  const blockReason = !isVideo
+    ? ''
+    : engine === 'ffmpeg' && refTotal === 0
+      ? 'ffmpeg 引擎需要 1 张图片输入'
+      : minimax && refTotal > 2
+        ? 'MiniMax H3 最多 2 张参考图，请先移除多余的图片'
+        : volcano1080Blocked
+          ? '火山参考图场景不支持 1080P，请改选 720P 或 480P'
+          : '';
+
+  // 提交前把旧数据里的越界参数修正为引擎合法值
+  const generate = () => {
+    if (busy || blockReason) return;
+    const patch: Record<string, string | number> = {};
+    if (minimax) {
+      if (shownDuration !== videoDuration) patch.duration = shownDuration;
+      if (!MINIMAX_RESOLUTIONS.includes(videoResolution)) patch.resolution = '768P';
+    } else if (isVideo && engine === 'volcano' && shownResolution !== videoResolution) {
+      patch.resolution = shownResolution;
+    }
+    if (Object.keys(patch).length) {
+      updateNodeData(id, { params: { ...node.data.params, ...patch } });
+    }
+    void requestRunNode(id);
+  };
 
   // 拖动面板空白处 = 拖动节点卡片，两者保持相对位置一起移动
   const startDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -293,35 +377,54 @@ export function MediaComposer() {
       </div>
 
       <div className="composer-refs">
-        {refChips.map((chip) => (
-          <div className="ref-tile" key={chip.key}>
-            {chip.url ? (
-              <img src={chip.url} alt="参考图" />
-            ) : (
-              <div className="ref-empty">
-                <IconImage size={18} />
-              </div>
-            )}
-            <button
-              className="ref-del"
-              title="移除参考图"
-              onClick={() =>
-                chip.edgeId ? removeEdge(chip.edgeId) : removeRefUrl(chip.refIndex)
-              }
-            >
-              <IconX size={10} />
-            </button>
-          </div>
-        ))}
+        {refChips.map((chip, index) => {
+          const role = refRoleOf(index);
+          const ignored = index >= refLimit;
+          return (
+            <div className={`ref-tile ${ignored ? 'is-ignored' : ''}`} key={chip.key}>
+              {chip.url ? (
+                <img src={chip.url} alt="参考图" />
+              ) : (
+                <div className="ref-empty">
+                  <IconImage size={18} />
+                </div>
+              )}
+              {role && <span className="ref-role">{role}</span>}
+              <button
+                className="ref-del"
+                title="移除参考图"
+                onClick={() =>
+                  chip.edgeId ? removeEdge(chip.edgeId) : removeRefUrl(chip.refIndex)
+                }
+              >
+                <IconX size={10} />
+              </button>
+            </div>
+          );
+        })}
         <div className="ref-add-wrap">
           <button
             ref={refAddRef}
-            className={`ref-add ${refMenuOpen ? 'is-open' : ''}`}
-            title="添加参考内容"
-            onClick={() => setRefMenuOpen((open) => !open)}
+            className={`ref-add ${refMenuOpen ? 'is-open' : ''} ${refAtLimit ? 'is-disabled' : ''}`}
+            title={refAtLimit ? refLimitReason : '添加参考内容'}
+            aria-disabled={refAtLimit}
+            onClick={() => {
+              if (refAtLimit) {
+                setRefMenuOpen(false);
+                showRefTip();
+                return;
+              }
+              setRefTip(false);
+              setRefMenuOpen((open) => !open);
+            }}
           >
             <IconPlus size={18} />
           </button>
+          {refTip && (
+            <span className="ref-limit-tip" role="status">
+              {refLimitReason}
+            </span>
+          )}
           {refMenuOpen && (
             <div className="ref-menu" ref={refMenuRef}>
               <button
@@ -358,10 +461,14 @@ export function MediaComposer() {
           ref={fileRef}
           type="file"
           accept="image/*"
-          multiple
+          multiple={refLimit - refTotal > 1}
           hidden
           onChange={(event) => {
-            const files = Array.from(event.target.files ?? []);
+            const room = refLimit - refTotal;
+            const files = Array.from(event.target.files ?? []).slice(
+              0,
+              Number.isFinite(room) ? Math.max(0, room) : undefined,
+            );
             event.target.value = '';
             void (async () => {
               for (const file of files) {
@@ -387,8 +494,23 @@ export function MediaComposer() {
           ) : (
             <span className="composer-note">未连图片时将按文本生成</span>
           ))}
-        {!isVideo && refTotal > 1 && (
-          <span className="composer-note">生成时使用第 1 张参考图</span>
+        {!isVideo && model === 'qwen-image2.1' && refTotal > 1 && (
+          <span className="composer-warn">Qwen 仅使用第 1 张参考图，其余不参与生成</span>
+        )}
+        {!isVideo && model !== 'qwen-image2.1' && refTotal > 1 && (
+          <span className="composer-note">参考图按顺序对应提示词里的 image 1、image 2…</span>
+        )}
+        {isVideo && minimax && refTotal > 2 && (
+          <span className="composer-warn">H3 最多 2 张参考图，请移除多余的图片</span>
+        )}
+        {isVideo && engine === 'volcano' && refTotal > 1 && (
+          <span className="composer-warn">火山引擎仅使用第 1 张参考图</span>
+        )}
+        {isVideo && engine === 'ffmpeg' && refTotal > 1 && (
+          <span className="composer-warn">ffmpeg 仅使用第 1 张参考图</span>
+        )}
+        {volcano1080Blocked && (
+          <span className="composer-warn">参考图场景不支持 1080P，请改选 720P 或 480P</span>
         )}
       </div>
 
@@ -439,12 +561,17 @@ export function MediaComposer() {
           <div className="gs-section">
             <div className="gs-label">分辨率</div>
             <div className="gs-chips">
-              {(videoResolutionParam?.options ?? []).map((value) => {
+              {resolutionOptions.map((value) => {
                 const key = String(value);
                 return (
                   <button
                     key={key}
-                    className={`gs-chip gs-quality ${videoResolution === key ? 'active' : ''}`}
+                    className={`gs-chip gs-quality ${shownResolution === key ? 'active' : ''}`}
+                    title={
+                      isVideo && engine === 'volcano' && refTotal > 0 && key === '1080P'
+                        ? '参考图场景不支持 1080P'
+                        : undefined
+                    }
                     onClick={() => setParam('resolution', key)}
                   >
                     <span className="gs-chip-text">{key}</span>
@@ -455,7 +582,13 @@ export function MediaComposer() {
                 );
               })}
             </div>
+            {minimax && (
+              <p className="gs-hint">MiniMax H3 仅支持 768P / 2K 两档</p>
+            )}
           </div>
+          {isVideo && refTotal > 0 && (
+            <p className="gs-hint">已连接参考图，画面比例将由首帧图片决定</p>
+          )}
         </div>
       )}
 
@@ -504,6 +637,11 @@ export function MediaComposer() {
                 </option>
               ))}
             </select>
+            {model === 'qwen-image2.1' && refTotal > 0 ? (
+              <p className="gs-hint">参考图模式下按原图比例出图，尺寸设置不生效</p>
+            ) : (
+              <p className="gs-hint">输出尺寸会自动对齐到 16 的倍数（256~2048）</p>
+            )}
           </div>
         </div>
       )}
@@ -573,8 +711,18 @@ export function MediaComposer() {
               title="视频模型"
               value={engine}
               onChange={(event) => {
-                setParam('engine', event.target.value);
-                if (event.target.value === 'ffmpeg') setSettingsOpen(false);
+                const next = event.target.value;
+                const patch: Record<string, string | number> = { engine: next };
+                if (next === 'minimax_h3') {
+                  if (!MINIMAX_RESOLUTIONS.includes(videoResolution)) patch.resolution = '768P';
+                  if (videoDuration < 4 || videoDuration > 15) {
+                    patch.duration = Math.min(15, Math.max(4, Math.round(videoDuration)));
+                  }
+                } else if (next === 'volcano' && !VOLCANO_RESOLUTIONS.includes(videoResolution)) {
+                  patch.resolution = videoResolution === '2K' ? '1080P' : '720P';
+                }
+                if (next === 'ffmpeg') setSettingsOpen(false);
+                updateNodeData(id, { params: { ...node.data.params, ...patch } });
               }}
             >
               {(engineParam?.options ?? ['volcano', 'ffmpeg']).map((value) => {
@@ -589,22 +737,25 @@ export function MediaComposer() {
             </select>
             <button
               className={`param-chip ${settingsOpen ? 'open' : ''}`}
-              title="画面比例与分辨率"
+              title={refTotal > 0 ? '画面比例与分辨率（参考图场景比例跟随首帧）' : '画面比例与分辨率'}
               onClick={() => setSettingsOpen((open) => !open)}
             >
-              {videoRatio} · {videoResolution}
+              {videoRatio} · {shownResolution}
               <IconChevronDown size={12} className="chip-chev" />
             </button>
-            <label className="duration-slider" title="视频时长">
+            <label
+              className="duration-slider"
+              title={minimax ? '视频时长（MiniMax H3 支持 4~15 秒）' : '视频时长'}
+            >
               <input
                 type="range"
-                min={3}
-                max={10}
+                min={durationRange.min}
+                max={durationRange.max}
                 step={1}
-                value={videoDuration}
+                value={shownDuration}
                 onChange={(event) => setParam('duration', Number(event.target.value))}
               />
-              <span>{videoDuration}s</span>
+              <span>{shownDuration}s</span>
             </label>
           </>
         )}
@@ -613,8 +764,8 @@ export function MediaComposer() {
         </span>
         <button
           className="composer-send"
-          disabled={busy}
-          title={busy ? '生成中' : status === 'succeeded' ? '重新生成' : '生成'}
+          disabled={busy || Boolean(blockReason)}
+          title={blockReason || (busy ? '生成中' : status === 'succeeded' ? '重新生成' : '生成')}
           onClick={generate}
         >
           {busy ? <i className="spinner" /> : <IconArrowUp size={16} />}

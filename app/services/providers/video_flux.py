@@ -1,4 +1,5 @@
 """视频生成（flux 引擎）：本地 FLUX.2 klein 生成目标帧 + ffmpeg 过渡合成"""
+import contextlib
 import logging
 import os
 import subprocess
@@ -51,15 +52,33 @@ def ensure_service() -> None:
     raise ProviderError(f"Flux 服务启动超时（{config.FLUX_START_WAIT}s），详见 {log_path}")
 
 
-def generate_frame(prompt: str, size: str, source_path: str | None, out_path: str) -> str:
-    """用 FLUX 生成目标帧：有首帧走编辑接口，否则走文生图。"""
+def generate_frame(
+    prompt: str,
+    size: str,
+    source_paths: str | list[str] | None,
+    out_path: str,
+) -> str:
+    """用 FLUX 生成目标帧：有参考图走编辑接口（支持多张），否则走文生图。"""
+    if isinstance(source_paths, (str, os.PathLike)):
+        source_paths = [os.fspath(source_paths)]
     try:
-        if source_path:
-            with open(source_path, "rb") as fh:
+        if source_paths:
+            with contextlib.ExitStack() as stack:
+                files = [
+                    (
+                        "image",
+                        (
+                            os.path.basename(path),
+                            stack.enter_context(open(path, "rb")),
+                            "image/png",
+                        ),
+                    )
+                    for path in source_paths
+                ]
                 response = requests.post(
                     f"{config.FLUX_API_BASE}/v1/images/edits",
                     data={"prompt": prompt, "size": size, "steps": 4},
-                    files=[("image", (os.path.basename(source_path), fh, "image/png"))],
+                    files=files,
                     timeout=config.FLUX_API_TIMEOUT,
                 )
         else:

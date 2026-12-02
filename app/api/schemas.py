@@ -40,3 +40,7 @@ class SaveGraphRequest(BaseModel):
 
 class RunNodeRequest(BaseModel):
     force: bool = False
+
+
+class PurgeFilesRequest(BaseModel):
+    asset_urls: list[str] = Field(default_factory=list)

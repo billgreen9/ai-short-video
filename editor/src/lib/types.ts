@@ -35,6 +35,7 @@ export interface GraphNodeJSON {
     assetUrl?: string;
     title?: string;
     refUrls?: string[];
+    selectedRunId?: number;
   };
 }
 
@@ -89,6 +90,7 @@ export interface NodeRunState {
   output?: RunOutput | null;
   error?: string | null;
   elapsedMs?: number | null;
+  historyCount?: number;
 }
 
 export interface RunPayload {
@@ -100,6 +102,7 @@ export interface RunPayload {
   error?: string | null;
   elapsed_ms?: number | null;
   updated_at?: string;
+  history_count?: number;
 }
 
 export interface UploadResult {

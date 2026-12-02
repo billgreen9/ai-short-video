@@ -1,5 +1,6 @@
 import { useReactFlow } from '@xyflow/react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
+import { createPortal } from 'react-dom';
 
 import { useEditorStore, type CanvasNode } from '../store/editorStore';
 import { TypeIcon } from './typeIcons';
@@ -7,7 +8,9 @@ import {
   IconChecks,
   IconCopy,
   IconDownload,
+  IconMinus,
   IconMore,
+  IconPlus,
   IconSearch,
   IconTrash,
   IconX,
@@ -86,6 +89,116 @@ export function AssetPanel() {
   const [batchIds, setBatchIds] = useState<string[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+
+  // 悬停大图浮层：默认宽度为缩略图的 2.5 倍，点击右上角按钮按 20% 缩放
+  interface PreviewInfo {
+    url: string;
+    title: string;
+    thumbW: number;
+    naturalW: number;
+    naturalH: number;
+    anchorLeft: number;
+    anchorRight: number;
+    anchorTop: number;
+  }
+  const [previewInfo, setPreviewInfo] = useState<PreviewInfo | null>(null);
+  const [previewZoom, setPreviewZoom] = useState(1);
+  const previewOpenTimer = useRef<number | null>(null);
+  const previewCloseTimer = useRef<number | null>(null);
+
+  const openPreview = (event: ReactMouseEvent<HTMLImageElement>, item: AssetItem) => {
+    if (batchMode || item.isVideo || !item.preview) return;
+    const img = event.currentTarget;
+    const rect = img.getBoundingClientRect();
+    if (previewCloseTimer.current) window.clearTimeout(previewCloseTimer.current);
+    if (previewOpenTimer.current) window.clearTimeout(previewOpenTimer.current);
+    previewOpenTimer.current = window.setTimeout(() => {
+      setPreviewZoom(1);
+      setPreviewInfo({
+        url: item.preview as string,
+        title: item.title,
+        thumbW: img.clientWidth || rect.width,
+        naturalW: img.naturalWidth || rect.width,
+        naturalH: img.naturalHeight || rect.height,
+        anchorLeft: rect.left,
+        anchorRight: rect.right,
+        anchorTop: rect.top,
+      });
+    }, 150);
+  };
+
+  const schedulePreviewClose = () => {
+    if (previewOpenTimer.current) window.clearTimeout(previewOpenTimer.current);
+    if (previewCloseTimer.current) window.clearTimeout(previewCloseTimer.current);
+    previewCloseTimer.current = window.setTimeout(() => setPreviewInfo(null), 180);
+  };
+
+  const cancelPreviewClose = () => {
+    if (previewCloseTimer.current) window.clearTimeout(previewCloseTimer.current);
+  };
+
+  useEffect(() => {
+    if (!previewInfo) return;
+    const hide = () => setPreviewInfo(null);
+    window.addEventListener('scroll', hide, true);
+    window.addEventListener('resize', hide);
+    return () => {
+      window.removeEventListener('scroll', hide, true);
+      window.removeEventListener('resize', hide);
+    };
+  }, [previewInfo]);
+
+  useEffect(
+    () => () => {
+      if (previewOpenTimer.current) window.clearTimeout(previewOpenTimer.current);
+      if (previewCloseTimer.current) window.clearTimeout(previewCloseTimer.current);
+    },
+    [],
+  );
+
+  let previewOverlay = null;
+  if (previewInfo) {
+    const gap = 14;
+    const margin = 12;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const ratio = previewInfo.naturalW ? previewInfo.naturalH / previewInfo.naturalW : 0.75;
+    const baseW = Math.max(previewInfo.thumbW * 2.5, 320);
+    const maxW = Math.min(vw - margin * 2, (vh - margin * 2) / ratio);
+    const width = Math.min(baseW * previewZoom, maxW);
+    const height = width * ratio;
+    let left = previewInfo.anchorRight + gap;
+    if (left + width > vw - margin) left = previewInfo.anchorLeft - width - gap;
+    left = Math.max(margin, Math.min(left, vw - margin - width));
+    const top = Math.max(margin, Math.min(previewInfo.anchorTop, vh - margin - height));
+    previewOverlay = createPortal(
+      <div
+        className="asset-preview"
+        style={{ left, top, width }}
+        onMouseEnter={cancelPreviewClose}
+        onMouseLeave={schedulePreviewClose}
+      >
+        <div className="asset-preview-tools">
+          <button
+            className="mini"
+            title="放大"
+            onClick={() => setPreviewZoom((zoom) => Math.min(4, Number((zoom * 1.2).toFixed(2))))}
+          >
+            <IconPlus size={14} />
+          </button>
+          <button
+            className="mini"
+            title="缩小"
+            onClick={() => setPreviewZoom((zoom) => Math.max(0.5, Number((zoom / 1.2).toFixed(2))))}
+          >
+            <IconMinus size={14} />
+          </button>
+        </div>
+        <img src={previewInfo.url} alt={previewInfo.title} />
+      </div>,
+      document.body,
+    );
+  }
 
   const exitBatch = () => {
     setBatchMode(false);
@@ -285,7 +398,12 @@ export function AssetPanel() {
                   item.isVideo ? (
                     <video src={`${item.preview}#t=0.1`} muted playsInline preload="metadata" />
                   ) : (
-                    <img src={item.preview} alt={item.title} />
+                    <img
+                      src={item.preview}
+                      alt={item.title}
+                      onMouseEnter={(event) => openPreview(event, item)}
+                      onMouseLeave={schedulePreviewClose}
+                    />
                   )
                 ) : (
                   <span className="tile-empty">{item.label}</span>
@@ -319,6 +437,8 @@ export function AssetPanel() {
           })}
         </div>
       )}
+
+      {previewOverlay}
 
       {itemMenu && (
         <div

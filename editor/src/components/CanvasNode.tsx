@@ -1,7 +1,15 @@
 import { Handle, Position, type NodeProps } from '@xyflow/react';
-import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+} from 'react';
+import { createPortal } from 'react-dom';
 
 import {
+  IconChecks,
   IconCopy,
   IconCursor,
   IconFolder,
@@ -31,8 +39,11 @@ const STATUS_LABEL: Record<string, string> = {
 export function CanvasNode({ id, data, selected }: NodeProps<CanvasNodeType>) {
   const specs = useEditorStore((state) => state.specs);
   const run = useEditorStore((state) => state.runs[id]);
+  const versions = useEditorStore((state) => state.histories[id]);
   const updateNodeData = useEditorStore((state) => state.updateNodeData);
-  const runNode = useEditorStore((state) => state.runNode);
+  const requestRunNode = useEditorStore((state) => state.requestRunNode);
+  const loadHistory = useEditorStore((state) => state.loadHistory);
+  const deleteVersion = useEditorStore((state) => state.deleteVersion);
   const uploadIntoNode = useEditorStore((state) => state.uploadIntoNode);
   const requestDeleteNode = useEditorStore((state) => state.requestDeleteNode);
   const openAssetPicker = useEditorStore((state) => state.openAssetPicker);
@@ -60,6 +71,155 @@ export function CanvasNode({ id, data, selected }: NodeProps<CanvasNodeType>) {
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
   const [addMenuPort, setAddMenuPort] = useState<string | null>(null);
+
+  // 历史版本浮层：悬停素材预览时并排展示，点击勾选默认版本
+  const [versionsOpen, setVersionsOpen] = useState(false);
+  const [versionsAnchor, setVersionsAnchor] = useState<{
+    left: number;
+    right: number;
+    top: number;
+    bottom: number;
+    width: number;
+  } | null>(null);
+  const [versionsSize, setVersionsSize] = useState<number | null>(null);
+  const [versionMenu, setVersionMenu] = useState<{
+    x: number;
+    y: number;
+    runId: number;
+    deleteFiles: boolean;
+  } | null>(null);
+  const versionsPopRef = useRef<HTMLDivElement>(null);
+  const versionMenuRef = useRef<HTMLDivElement>(null);
+  const versionsOpenTimer = useRef<number | null>(null);
+  const versionsCloseTimer = useRef<number | null>(null);
+
+  const openVersions = (anchor: HTMLElement) => {
+    if ((run?.historyCount ?? 0) < 2) return;
+    const rect = anchor.getBoundingClientRect();
+    if (versionsCloseTimer.current) window.clearTimeout(versionsCloseTimer.current);
+    if (versionsOpenTimer.current) window.clearTimeout(versionsOpenTimer.current);
+    versionsOpenTimer.current = window.setTimeout(() => {
+      setVersionsAnchor({
+        left: rect.left,
+        right: rect.right,
+        top: rect.top,
+        bottom: rect.bottom,
+        width: rect.width,
+      });
+      setVersionsOpen(true);
+      void loadHistory(id);
+    }, 220);
+  };
+
+  const handleDeleteVersion = async (runId: number, deleteFiles: boolean) => {
+    const remaining = (versions ?? []).filter((item) => item.run_id !== runId).length;
+    if (remaining < 2) setVersionsOpen(false);
+    await deleteVersion(id, runId, deleteFiles);
+  };
+
+  const scheduleVersionsClose = () => {
+    if (versionsOpenTimer.current) window.clearTimeout(versionsOpenTimer.current);
+    if (versionsCloseTimer.current) window.clearTimeout(versionsCloseTimer.current);
+    versionsCloseTimer.current = window.setTimeout(() => setVersionsOpen(false), 200);
+  };
+
+  const cancelVersionsClose = () => {
+    if (versionsCloseTimer.current) window.clearTimeout(versionsCloseTimer.current);
+  };
+
+  useEffect(() => {
+    if (!versionsOpen) return;
+    const target = versionsPopRef.current;
+    const isInside = (event: Event) =>
+      target?.contains(event.target as Node) ||
+      versionMenuRef.current?.contains(event.target as Node);
+    const onDown = (event: MouseEvent) => {
+      if (isInside(event)) return;
+      setVersionsOpen(false);
+    };
+    const onWheel = (event: WheelEvent) => {
+      if (isInside(event)) return;
+      setVersionsOpen(false);
+    };
+    const hide = () => setVersionsOpen(false);
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('wheel', onWheel, true);
+    window.addEventListener('scroll', hide, true);
+    window.addEventListener('resize', hide);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('wheel', onWheel, true);
+      window.removeEventListener('scroll', hide, true);
+      window.removeEventListener('resize', hide);
+    };
+  }, [versionsOpen]);
+
+  // 弹层高度随素材纵横比变化，量出实际高度后再做翻转/贴边定位
+  useLayoutEffect(() => {
+    if (!versionsOpen) {
+      setVersionsSize(null);
+      return;
+    }
+    const el = versionsPopRef.current;
+    if (!el) return;
+    const update = () => setVersionsSize(el.offsetHeight);
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [versionsOpen, versions?.length]);
+
+  useEffect(() => {
+    if (!versionMenu) return;
+    const onDown = (event: MouseEvent) => {
+      if (!versionMenuRef.current?.contains(event.target as Node)) setVersionMenu(null);
+    };
+    const hide = () => setVersionMenu(null);
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('wheel', hide, true);
+    window.addEventListener('scroll', hide, true);
+    window.addEventListener('resize', hide);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('wheel', hide, true);
+      window.removeEventListener('scroll', hide, true);
+      window.removeEventListener('resize', hide);
+    };
+  }, [versionMenu]);
+
+  useEffect(() => {
+    if (!versionsOpen) setVersionMenu(null);
+  }, [versionsOpen]);
+
+  useEffect(
+    () => () => {
+      if (versionsOpenTimer.current) window.clearTimeout(versionsOpenTimer.current);
+      if (versionsCloseTimer.current) window.clearTimeout(versionsCloseTimer.current);
+    },
+    [],
+  );
+
+  const selectedRunId = data.selectedRunId;
+  const isMediaGenKind = data.kind === 'image_gen' || data.kind === 'video_gen';
+  const busyForPreview = run?.status === 'pending' || run?.status === 'running';
+  useEffect(() => {
+    if (!isMediaGenKind || versions) return;
+    const needHistory =
+      versionsOpen ||
+      Boolean(selectedRunId) ||
+      (busyForPreview && (run?.historyCount ?? 0) > 0);
+    if (!needHistory) return;
+    void loadHistory(id);
+  }, [
+    isMediaGenKind,
+    versions,
+    versionsOpen,
+    selectedRunId,
+    busyForPreview,
+    run?.historyCount,
+    id,
+    loadHistory,
+  ]);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -94,7 +254,12 @@ export function CanvasNode({ id, data, selected }: NodeProps<CanvasNodeType>) {
   const isNote = data.kind === 'note';
   const isAudio = data.kind === 'audio_asset';
   const isAsset = data.kind === 'image_asset' || data.kind === 'video_asset' || isAudio;
-  const mediaUrl = isAsset ? data.assetUrl : run?.output?.url;
+  const selectedVersion =
+    selectedRunId && versions ? versions.find((item) => item.run_id === selectedRunId) : undefined;
+  // 生成过程中 run.output 尚未产出时，退回最近一次成功的版本，保证预览不闪空
+  const mediaUrl = isAsset
+    ? data.assetUrl
+    : (selectedVersion?.output?.url ?? run?.output?.url ?? versions?.[0]?.output?.url);
   const previewUrl = isAudio ? undefined : mediaUrl;
   const isVideo = data.kind === 'video_asset' || isTimeline || run?.output?.kind === 'video';
   const isPickingTarget = pickSourceFor === id;
@@ -164,6 +329,134 @@ export function CanvasNode({ id, data, selected }: NodeProps<CanvasNodeType>) {
     (node) =>
       node.id === clipEdges.find((edge) => sourceKindOf(edge) === 'audio_asset')?.source,
   );
+
+  let versionsOverlay = null;
+  let versionsMenuOverlay = null;
+  if (isMediaGenKind && versionsOpen && versionsAnchor) {
+    // 版本卡片宽度 = 预览宽度 × 0.8（宁窄勿宽），高度按素材自身纵横比自然收缩
+    const CARD_W = Math.max(120, Math.min(Math.round(versionsAnchor.width * 0.8), 420));
+    const pad = 10;
+    const gap = 8;
+    const list = versions ?? [];
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const height = versionsSize ?? 220;
+    const contentW =
+      Math.max(1, list.length) * CARD_W + Math.max(0, list.length - 1) * gap + pad * 2;
+    const width = Math.min(contentW, Math.min(960, vw - 24));
+    let left = versionsAnchor.right + 12;
+    let top = versionsAnchor.top;
+    if (left + width > vw - 12) {
+      const flip = versionsAnchor.left - width - 12;
+      if (flip >= 12) {
+        left = flip;
+      } else {
+        // 两侧都放不下（窄视口）：改放预览下方或上方
+        left = Math.max(12, Math.min(versionsAnchor.left, vw - 12 - width));
+        const below = versionsAnchor.bottom + 12;
+        top = below + height <= vh - 12 ? below : versionsAnchor.top - height - 12;
+      }
+    }
+    left = Math.max(12, Math.min(left, vw - 12 - width));
+    top = Math.max(12, Math.min(top, vh - 12 - height));
+    const activeId = selectedRunId ?? list[0]?.run_id ?? null;
+    versionsOverlay = createPortal(
+      <div
+        className="versions-pop"
+        ref={versionsPopRef}
+        style={{ left, top, width }}
+        onMouseEnter={cancelVersionsClose}
+        onMouseLeave={scheduleVersionsClose}
+      >
+        <div className="versions-head">
+          <span>历史版本 · {list.length}</span>
+          <span>点击勾选默认版本</span>
+        </div>
+        {versions === undefined ? (
+          <div className="versions-empty">加载中…</div>
+        ) : list.length === 0 ? (
+          <div className="versions-empty">暂无历史版本</div>
+        ) : (
+          <div className="versions-strip">
+            {list.map((item) => {
+              const url = item.output?.url;
+              if (!url) return null;
+              const active = item.run_id === activeId;
+              return (
+                <button
+                  key={item.run_id}
+                  className={`version-card ${active ? 'is-active' : ''}`}
+                  style={{ flex: `0 0 ${CARD_W}px`, width: CARD_W }}
+                  title={active ? '当前默认版本' : '设为默认版本'}
+                  onClick={() => updateNodeData(id, { selectedRunId: item.run_id })}
+                  onContextMenu={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setVersionMenu({
+                      x: event.clientX,
+                      y: event.clientY,
+                      runId: item.run_id,
+                      deleteFiles: false,
+                    });
+                  }}
+                >
+                  <span className="version-media">
+                    {item.output?.kind === 'video' ? (
+                      <video src={url} muted loop autoPlay playsInline preload="metadata" />
+                    ) : (
+                      <img src={url} alt="" />
+                    )}
+                  </span>
+                  <span className={`version-check ${active ? 'is-on' : ''}`}>
+                    {active && <IconChecks size={10} />}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>,
+      document.body,
+    );
+  }
+
+  if (versionMenu) {
+    const MENU_W = 148;
+    const MENU_H = 42;
+    const menuLeft = Math.max(8, Math.min(versionMenu.x, window.innerWidth - 8 - MENU_W));
+    const menuTop = Math.max(8, Math.min(versionMenu.y, window.innerHeight - 8 - MENU_H));
+    versionsMenuOverlay = createPortal(
+      <div
+        className="versions-menu"
+        ref={versionMenuRef}
+        style={{ left: menuLeft, top: menuTop }}
+        onMouseEnter={cancelVersionsClose}
+      >
+        <button
+          className="danger"
+          onClick={() => {
+            const { runId, deleteFiles } = versionMenu;
+            setVersionMenu(null);
+            void handleDeleteVersion(runId, deleteFiles);
+          }}
+        >
+          <IconTrash size={12} />
+          删除当前的图
+        </button>
+        <label className="versions-check">
+          <input
+            type="checkbox"
+            checked={versionMenu.deleteFiles}
+            onChange={(event) =>
+              setVersionMenu({ ...versionMenu, deleteFiles: event.target.checked })
+            }
+          />
+          同时从云盘删除
+        </label>
+      </div>,
+      document.body,
+    );
+  }
 
   return (
     <div
@@ -266,7 +559,7 @@ export function CanvasNode({ id, data, selected }: NodeProps<CanvasNodeType>) {
                 disabled={busy}
                 onClick={() => {
                   setNodeMenu(null);
-                  void runNode(id);
+                  void requestRunNode(id);
                 }}
               >
                 <IconSpark size={13} />
@@ -311,7 +604,11 @@ export function CanvasNode({ id, data, selected }: NodeProps<CanvasNodeType>) {
 
       <div className="node-body">
         {isMediaGen && (
-          <div className={`media-frame nodrag ${busy ? 'is-busy' : ''}`}>
+          <div
+            className={`media-frame nodrag ${busy ? 'is-busy' : ''}`}
+            onMouseEnter={(event) => openVersions(event.currentTarget)}
+            onMouseLeave={scheduleVersionsClose}
+          >
             {previewUrl ? (
               isVideoGen ? (
                 <video
@@ -330,6 +627,33 @@ export function CanvasNode({ id, data, selected }: NodeProps<CanvasNodeType>) {
               <div className="media-frame-empty">
                 {isVideoGen ? <IconVideoBox size={22} /> : <IconImage size={22} />}
               </div>
+            )}
+            {(run?.historyCount ?? 0) >= 2 && (
+              <button
+                className="version-badge"
+                title={`共 ${run?.historyCount} 个历史版本，悬停查看或点击勾选`}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  if (versionsOpen) {
+                    setVersionsOpen(false);
+                    return;
+                  }
+                  const frame = event.currentTarget.closest('.media-frame');
+                  if (!frame) return;
+                  const rect = frame.getBoundingClientRect();
+                  setVersionsAnchor({
+                    left: rect.left,
+                    right: rect.right,
+                    top: rect.top,
+                    bottom: rect.bottom,
+                    width: rect.width,
+                  });
+                  setVersionsOpen(true);
+                  void loadHistory(id);
+                }}
+              >
+                {run?.historyCount}
+              </button>
             )}
           </div>
         )}
@@ -419,7 +743,7 @@ export function CanvasNode({ id, data, selected }: NodeProps<CanvasNodeType>) {
         )}
 
         {isTimeline && (
-          <button className="primary nodrag" disabled={busy} onClick={() => void runNode(id)}>
+          <button className="primary nodrag" disabled={busy} onClick={() => void requestRunNode(id)}>
             {busy
               ? '合成中…'
               : status === 'succeeded'
@@ -506,6 +830,9 @@ export function CanvasNode({ id, data, selected }: NodeProps<CanvasNodeType>) {
           </button>
         </div>
       )}
+
+      {versionsOverlay}
+      {versionsMenuOverlay}
     </div>
   );
 }

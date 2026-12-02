@@ -47,6 +47,7 @@ def generate(
     out_path: str,
     duration: float,
     ratio: str | None,
+    resolution: str | None = None,
 ) -> str:
     headers = _headers()
     tasks_url = f"{config.ARK_BASE_URL}/contents/generations/tasks"
@@ -64,10 +65,13 @@ def generate(
         )
 
     payload = {"model": config.ARK_VIDEO_MODEL, "content": content}
+    if resolution in {"480P", "720P", "1080P"}:
+        payload["resolution"] = resolution.lower()
     log.info(
-        "火山视频任务: model=%s image=%s prompt=%s",
+        "火山视频任务: model=%s image=%s resolution=%s prompt=%s",
         config.ARK_VIDEO_MODEL,
         bool(image_path),
+        payload.get("resolution") or "默认",
         prompt[:80],
     )
     try:

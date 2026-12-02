@@ -79,6 +79,30 @@ export const latestRuns = (graphId: number) =>
     `/api/graphs/${graphId}/runs/latest`,
   );
 
+export const nodeHistory = (graphId: number, nodeId: string) =>
+  request<{ items: RunPayload[] }>(
+    `/api/graphs/${graphId}/nodes/${nodeId}/history`,
+  );
+
+export const deleteRunVersion = (
+  graphId: number,
+  nodeId: string,
+  runId: number,
+  deleteFiles = false,
+) =>
+  request<{ remaining: number; file_deleted: boolean | null }>(
+    `/api/graphs/${graphId}/nodes/${nodeId}/history/${runId}${
+      deleteFiles ? '?delete_files=1' : ''
+    }`,
+    { method: 'DELETE' },
+  );
+
+export const purgeNodeFiles = (graphId: number, nodeId: string, assetUrls: string[] = []) =>
+  request<{ requested: number; deleted: number }>(
+    `/api/graphs/${graphId}/nodes/${nodeId}/purge-files`,
+    jsonInit('POST', { asset_urls: assetUrls }),
+  );
+
 export const uploadAsset = async (file: File): Promise<UploadResult> => {
   const form = new FormData();
   form.append('file', file);

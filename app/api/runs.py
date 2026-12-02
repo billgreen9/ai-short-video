@@ -12,7 +12,7 @@ from starlette.concurrency import run_in_threadpool
 from .. import config, db
 from ..errors import ApiError
 from ..services import runs as runs_service
-from .schemas import RunNodeRequest
+from .schemas import PurgeFilesRequest, RunNodeRequest
 
 log = logging.getLogger(__name__)
 
@@ -63,10 +63,36 @@ def run_graph(graph_id: int) -> dict:
 @router.get("/graphs/{graph_id}/runs/latest")
 def latest_runs(graph_id: int) -> dict:
     rows = runs_service.latest_runs_by_node(graph_id)
+    counts = runs_service.succeeded_counts(graph_id)
     return {
-        "items": [_serialize_run(row) for row in rows.values()],
+        "items": [
+            {**_serialize_run(row), "history_count": counts.get(row["node_id"], 0)}
+            for row in rows.values()
+        ],
         "server_time": datetime.now(timezone.utc).isoformat(),
     }
+
+
+@router.get("/graphs/{graph_id}/nodes/{node_id}/history")
+def node_history(graph_id: int, node_id: str) -> dict:
+    rows = runs_service.succeeded_runs(graph_id, node_id)
+    return {"items": [_serialize_run(row) for row in rows]}
+
+
+@router.delete("/graphs/{graph_id}/nodes/{node_id}/history/{run_id}")
+def delete_history_run(
+    graph_id: int, node_id: str, run_id: int, delete_files: bool = False
+) -> dict:
+    return runs_service.delete_succeeded_run(graph_id, node_id, run_id, delete_files)
+
+
+@router.post("/graphs/{graph_id}/nodes/{node_id}/purge-files")
+def purge_node_files(
+    graph_id: int, node_id: str, payload: PurgeFilesRequest | None = None
+) -> dict:
+    graph = _graph_json(graph_id)
+    extra = payload.asset_urls if payload else []
+    return runs_service.purge_node_files(graph_id, graph, node_id, extra)
 
 
 @router.get("/runs/{run_id}")

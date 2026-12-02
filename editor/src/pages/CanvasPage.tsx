@@ -52,6 +52,9 @@ function Flow() {
   const pendingDeleteIds = useEditorStore((state) => state.pendingDeleteIds);
   const cancelDeleteNode = useEditorStore((state) => state.cancelDeleteNode);
   const confirmDeleteNode = useEditorStore((state) => state.confirmDeleteNode);
+  const pendingRegenerateId = useEditorStore((state) => state.pendingRegenerateId);
+  const cancelRegenerate = useEditorStore((state) => state.cancelRegenerate);
+  const confirmRegenerate = useEditorStore((state) => state.confirmRegenerate);
   const connectFrom = useEditorStore((state) => state.connectFrom);
   const cancelConnect = useEditorStore((state) => state.cancelConnect);
   const selectNodes = useEditorStore((state) => state.selectNodes);
@@ -76,7 +79,24 @@ function Flow() {
   const [showMiniMap, setShowMiniMap] = useState(false);
   const [showEdges, setShowEdges] = useState(true);
   const [zoomMenu, setZoomMenu] = useState(false);
+  const [deleteFromCloud, setDeleteFromCloud] = useState(false);
   const selectedNodes = nodes.filter((node) => node.selected);
+
+  useEffect(() => {
+    if (pendingDeleteIds.length > 0) setDeleteFromCloud(false);
+  }, [pendingDeleteIds]);
+
+  const CLOUD_MEDIA_KINDS = new Set([
+    'image_gen',
+    'video_gen',
+    'timeline',
+    'image_asset',
+    'video_asset',
+    'audio_asset',
+  ]);
+  const pendingHasCloudMedia = nodes.some(
+    (node) => pendingDeleteIds.includes(node.id) && CLOUD_MEDIA_KINDS.has(node.data.kind),
+  );
 
   const pickerOptions = nodes
     .filter((node) => node.id !== assetPickerFor)
@@ -504,10 +524,46 @@ function Flow() {
                   }」节点吗？与它相连的连线会一并移除。`
                 : `确定删除选中的 ${pendingDeleteIds.length} 个节点吗？相关连线会一并移除。`}
             </p>
+            {pendingHasCloudMedia && (
+              <label className="modal-check">
+                <input
+                  type="checkbox"
+                  checked={deleteFromCloud}
+                  onChange={(event) => setDeleteFromCloud(event.target.checked)}
+                />
+                同时从云盘删除相关图片/视频
+              </label>
+            )}
             <div className="modal-actions">
               <button onClick={cancelDeleteNode}>取消</button>
-              <button className="danger" onClick={confirmDeleteNode}>
+              <button className="danger" onClick={() => void confirmDeleteNode(deleteFromCloud)}>
                 删除
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {pendingRegenerateId && (
+        <div className="modal-mask" onClick={cancelRegenerate}>
+          <div className="modal" onClick={(event) => event.stopPropagation()}>
+            <div className="modal-icon">
+              <IconSpark size={18} />
+            </div>
+            <h3>重新生成</h3>
+            <p>
+              「
+              {specs.find(
+                (item) =>
+                  item.type ===
+                  nodes.find((node) => node.id === pendingRegenerateId)?.data.kind,
+              )?.label ?? '该'}
+              」已有生成结果，重新生成会新增一个版本，原结果会保留在历史版本中。
+            </p>
+            <div className="modal-actions">
+              <button onClick={cancelRegenerate}>取消</button>
+              <button className="primary" onClick={() => void confirmRegenerate()}>
+                重新生成
               </button>
             </div>
           </div>

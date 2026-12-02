@@ -156,17 +156,23 @@ def _run_image(run: dict, inputs: dict) -> tuple[dict, str]:
         ref_urls = [ref_urls]
     ref_urls = [url for url in (ref_urls or []) if url]
 
-    ref_path = None
-    if ref_urls:
-        # 本机图片模型只支持 1 张参考图：多张时取第一张，其余仅记录数量
-        ref_path = _download(ref_urls[0], os.path.join(work_dir, "reference.png"))
-
     model = str(params.get("model") or "flux")
     if model == "qwen-image2.1":
+        # 本机 qwen 只支持 1 张参考图：多张时取第一张
+        ref_path = (
+            _download(ref_urls[0], os.path.join(work_dir, "reference.png"))
+            if ref_urls
+            else None
+        )
         image_qwen.generate(prompt, size, out_path, ref_path=ref_path)
         provider = "qwen-image"
     else:
-        image_flux.generate(prompt, size, out_path, ref_path=ref_path)
+        # flux 支持多张参考图做多图参考；中文提示词在 provider 内转为英文
+        ref_paths = [
+            _download(url, os.path.join(work_dir, f"reference_{index}.png"))
+            for index, url in enumerate(ref_urls)
+        ]
+        image_flux.generate(prompt, size, out_path, ref_paths=ref_paths)
         provider = "flux"
     meta = storage.probe_media(out_path)
     uploaded = storage.upload_file(out_path)
@@ -211,12 +217,19 @@ def _run_video(run: dict, inputs: dict) -> tuple[dict, str]:
     if engine == "volcano":
         if not prompt:
             raise ProviderError("提示词为空，请填写提示词或连接文本节点")
+        # 画布的 768P/2K 不是 Seedance 档位，映射到最近的合法分辨率
+        resolution = {"768P": "720P", "2K": "1080P"}.get(
+            str(params.get("resolution") or "480P"), str(params.get("resolution") or "480P")
+        )
+        if resolution not in {"480P", "720P", "1080P"}:
+            resolution = "480P"
         video_ark.generate(
             prompt=prompt,
             image_path=source_path,
             out_path=out_path,
             duration=duration,
             ratio=ratio,
+            resolution=resolution,
         )
         provider = "ark"
         extra = {"prompt": prompt}

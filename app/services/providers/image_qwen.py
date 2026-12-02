@@ -7,7 +7,7 @@ import time
 import requests
 
 from ... import config
-from . import ProviderError
+from . import ProviderError, snap_size
 
 log = logging.getLogger(__name__)
 
@@ -54,6 +54,8 @@ def _ensure_service() -> None:
 def generate(prompt: str, size: str, out_path: str, ref_path: str | None = None) -> str:
     """生成图片并落盘，返回本地路径。带 ref_path 时走指令改图（参考图 + 提示词）。"""
     _ensure_service()
+    # 服务要求每边 256–2048 且为 16 的倍数，非标准尺寸自动对齐
+    size = snap_size(size)
 
     try:
         if ref_path:
@@ -67,7 +69,7 @@ def generate(prompt: str, size: str, out_path: str, ref_path: str | None = None)
         else:
             response = requests.post(
                 f"{config.IMAGE_API_BASE}/v1/images/generations",
-                json={"prompt": prompt, "size": size, "n": 1},
+                json={"prompt": prompt, "size": size, "n": 1, "steps": config.IMAGE_STEPS},
                 timeout=config.IMAGE_API_TIMEOUT,
             )
     except requests.RequestException as exc:

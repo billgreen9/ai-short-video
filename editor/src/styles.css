@@ -842,6 +842,48 @@ button {
   text-overflow: ellipsis;
 }
 
+/* 资产悬停大图浮层 */
+.asset-preview {
+  position: fixed;
+  z-index: 95;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #0b0c0f;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.45);
+}
+
+.asset-preview img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.asset-preview-tools {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: flex;
+  gap: 6px;
+}
+
+.asset-preview-tools .mini {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  color: #f2f4f8;
+  background: rgba(12, 13, 16, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  backdrop-filter: blur(6px);
+  cursor: pointer;
+}
+
+.asset-preview-tools .mini:hover {
+  background: rgba(12, 13, 16, 0.85);
+}
+
 /* 节点图标栏 */
 .node-rail {
   position: relative;
@@ -1874,6 +1916,21 @@ button.warn {
   word-break: break-all;
 }
 
+.modal-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: -4px 0 14px;
+  font-size: 12px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.modal-check input {
+  accent-color: var(--accent);
+  margin: 0;
+}
+
 .modal-actions {
   display: flex;
   justify-content: flex-end;
@@ -2093,7 +2150,7 @@ button.warn {
 
 /* ---------------- 图片/视频节点（预览卡片） ---------------- */
 .node-card.media-card {
-  width: 228px;
+  width: 285px;
   cursor: pointer;
 }
 
@@ -2111,7 +2168,6 @@ button.warn {
   position: relative;
   width: 100%;
   aspect-ratio: 9 / 16;
-  max-height: 320px;
   background: #0b0d11;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -2142,6 +2198,199 @@ button.warn {
 
 .media-frame.is-busy {
   animation: pulse 1.6s ease-in-out infinite;
+}
+
+/* ---------------- 节点历史版本 ---------------- */
+.version-badge {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 3;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: #e05c5c;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+}
+
+.version-badge:hover {
+  background: #ea6a6a;
+}
+
+.versions-pop {
+  position: fixed;
+  z-index: 95;
+  background: #0b0c0f;
+  border: 1px solid #24262d;
+  border-radius: 10px;
+  padding: 10px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.6);
+}
+
+.versions-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 8px;
+  font-size: 11px;
+  color: var(--text);
+}
+
+.versions-head span:last-child {
+  color: var(--muted);
+}
+
+.versions-empty {
+  height: 120px;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.versions-strip {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.versions-strip::-webkit-scrollbar {
+  height: 6px;
+}
+
+.versions-strip::-webkit-scrollbar-thumb {
+  background: #2a2d35;
+  border-radius: 3px;
+}
+
+.version-card {
+  position: relative;
+  flex: 0 0 auto;
+  height: auto;
+  padding: 0;
+  border: 1px solid #26282f;
+  border-radius: 8px;
+  background: #000;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.version-card:hover {
+  border-color: #3b4250;
+}
+
+.version-card.is-active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.version-media {
+  display: block;
+  width: 100%;
+}
+
+.version-media img,
+.version-media video {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 420px;
+  object-fit: contain;
+  background: #000;
+}
+
+.versions-menu {
+  position: fixed;
+  z-index: 96;
+  min-width: 148px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 6px;
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.6);
+}
+
+.versions-menu button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  background: transparent;
+  border: none;
+  color: var(--text);
+  padding: 7px 9px;
+  border-radius: 6px;
+  font-size: 12px;
+  text-align: left;
+}
+
+.versions-menu button.danger {
+  color: #e05c5c;
+}
+
+.versions-menu button.danger:hover {
+  background: rgba(224, 92, 92, 0.14);
+}
+
+.versions-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+  padding: 7px 9px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.versions-check:hover {
+  background: #1d2027;
+  color: var(--text);
+}
+
+.versions-check input {
+  accent-color: var(--accent);
+  margin: 0;
+}
+
+.version-check {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  background: rgba(10, 11, 14, 0.55);
+  color: #fff;
+  display: grid;
+  place-items: center;
+}
+
+.version-check.is-on {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.modal-actions button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.modal-actions button.primary:hover {
+  background: #6f9aff;
+  border-color: #6f9aff;
 }
 
 @keyframes pulse {
@@ -2411,6 +2660,57 @@ button.warn {
   color: #fff;
   border-color: #4a5265;
   background: #22262e;
+}
+
+/* 引擎/模型达到参考图上限：加号禁用并支持点击提示 */
+.ref-add.is-disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+.ref-add.is-disabled:hover {
+  color: #9aa3b5;
+  border-color: #3a4050;
+  background: #1d2027;
+}
+
+.ref-limit-tip {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  z-index: 31;
+  max-width: 270px;
+  padding: 6px 10px;
+  background: #2b3040;
+  border: 1px solid #3c4457;
+  border-radius: 8px;
+  color: #dfe4ef;
+  font-size: 11px;
+  line-height: 1.5;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+}
+
+.ref-tile.is-ignored {
+  border-style: dashed;
+}
+
+.ref-tile.is-ignored img,
+.ref-tile.is-ignored .ref-empty {
+  opacity: 0.4;
+}
+
+.ref-role {
+  position: absolute;
+  left: 4px;
+  bottom: 4px;
+  padding: 1px 6px;
+  background: rgba(12, 14, 20, 0.78);
+  border-radius: 5px;
+  color: #d7dcea;
+  font-size: 10px;
+  line-height: 1.4;
+  pointer-events: none;
 }
 
 .ref-add-wrap {
@@ -2711,6 +3011,13 @@ button.warn {
 
 .gs-size-select:focus {
   border-color: #626775;
+}
+
+.gs-hint {
+  margin: 8px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: #7c8698;
 }
 
 /* 视频节点：6 档比例压在一行，图标在上、文字在下 */
