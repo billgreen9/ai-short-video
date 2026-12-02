@@ -73,6 +73,13 @@ ARK_VIDEO_MODEL = os.environ.get("ARK_VIDEO_MODEL", "doubao-seedance-1-0-pro-250
 ARK_VIDEO_TIMEOUT = int(os.environ.get("ARK_VIDEO_TIMEOUT", "900"))
 ARK_VIDEO_POLL_SECONDS = float(os.environ.get("ARK_VIDEO_POLL_SECONDS", "3"))
 
+# ---- MiniMax H3（官方异步视频生成接口）----
+MINIMAX_API_KEY = os.environ.get("MINIMAX_API_KEY", "")
+MINIMAX_BASE_URL = os.environ.get("MINIMAX_BASE_URL", "https://api.minimax.cn").rstrip("/")
+MINIMAX_VIDEO_MODEL = os.environ.get("MINIMAX_VIDEO_MODEL", "MiniMax-H3")
+MINIMAX_VIDEO_TIMEOUT = int(os.environ.get("MINIMAX_VIDEO_TIMEOUT", "3600"))
+MINIMAX_VIDEO_POLL_SECONDS = float(os.environ.get("MINIMAX_VIDEO_POLL_SECONDS", "10"))
+
 # ---- 执行引擎 ----
 # 各并发分组的最大并行数（本机图片模型单实例，图片组只能 1）
 NODE_CONCURRENCY = {

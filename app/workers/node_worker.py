@@ -3,13 +3,31 @@ import logging
 import os
 import signal
 import time
+from datetime import datetime, timedelta, timezone
 
 from psycopg.types.json import Jsonb
 
 from .. import config, db
 from ..services import queue
-from ..services.executor import execute_run
-from ..services.runs import claim_run, fail_stale_runs, finish_run, get_run, pending_runs
+from ..services.executor import (
+    complete_minimax_run,
+    execute_run,
+    is_minimax_run,
+    query_minimax_run,
+    submit_minimax_run,
+)
+from ..services.providers import ProviderError
+from ..services.providers.video_minimax import task_error
+from ..services.runs import (
+    claim_run,
+    due_provider_runs,
+    fail_stale_runs,
+    finish_run,
+    get_run,
+    mark_provider_submitted,
+    pending_runs,
+    update_provider_task,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -48,6 +66,65 @@ def _concurrency_group(run: dict) -> str:
     return (spec or {}).get("concurrency", "default")
 
 
+def _elapsed_ms(run: dict) -> int | None:
+    started_at = run.get("started_at")
+    if started_at is None:
+        return None
+    return max(0, int((datetime.now(timezone.utc) - started_at).total_seconds() * 1000))
+
+
+def _next_poll() -> datetime:
+    return datetime.now(timezone.utc) + timedelta(seconds=config.MINIMAX_VIDEO_POLL_SECONDS)
+
+
+def _poll_minimax(run: dict) -> None:
+    run_id = run["id"]
+    elapsed = _elapsed_ms(run)
+    if elapsed is not None and elapsed >= config.MINIMAX_VIDEO_TIMEOUT * 1000:
+        message = f"MiniMax H3 生成超时（{config.MINIMAX_VIDEO_TIMEOUT}s），任务 {run['provider_task_id']}"
+        finish_run(run_id, "failed", error=message, elapsed_ms=elapsed)
+        log.warning("run %s %s", run_id, message)
+        return
+
+    try:
+        task = query_minimax_run(run)
+        status = str(task.get("status") or "")
+        if status in {"queued", "running"}:
+            update_provider_task(run_id, status, task, _next_poll())
+            log.info("run %s MiniMax 任务 %s: %s", run_id, run["provider_task_id"], status)
+            return
+        if status in {"failed", "cancelled", "canceled"}:
+            update_provider_task(run_id, status, task, None)
+            message = task_error(task)[:2000]
+            finish_run(run_id, "failed", error=message, elapsed_ms=_elapsed_ms(run))
+            log.warning("run %s %s", run_id, message)
+            return
+        if status != "succeeded":
+            raise ProviderError(f"MiniMax H3 返回未知任务状态: {status}")
+
+        # 先持久化成功响应，再下载；若下载阶段进程退出，重启后可从 content.url 恢复。
+        update_provider_task(run_id, status, task, datetime.now(timezone.utc))
+        output, provider = complete_minimax_run(run, task)
+    except Exception as exc:  # noqa: BLE001
+        message = str(exc)[:2000]
+        finish_run(run_id, "failed", error=message, elapsed_ms=_elapsed_ms(run))
+        log.warning("run %s MiniMax 任务失败: %s", run_id, message)
+        return
+
+    elapsed = _elapsed_ms(run)
+    db.execute(
+        """
+        UPDATE sv_node_run
+        SET status = 'succeeded', output = %s, provider = %s, provider_status = 'succeeded',
+            error = NULL, elapsed_ms = %s, next_poll_at = NULL,
+            finished_at = now(), updated_at = now()
+        WHERE id = %s AND status = 'running'
+        """,
+        (Jsonb(output), provider, elapsed, run_id),
+    )
+    log.info("run %s MiniMax 任务完成 -> %s", run_id, output.get("url"))
+
+
 def _handle(run: dict) -> None:
     state, reason = _dependencies_state(run)
     if state == "wait":
@@ -66,6 +143,18 @@ def _handle(run: dict) -> None:
         if claimed is None:
             return
         started = time.time()
+        if is_minimax_run(claimed):
+            try:
+                task_id = submit_minimax_run(claimed)
+            except Exception as exc:  # noqa: BLE001
+                elapsed = int((time.time() - started) * 1000)
+                message = str(exc)[:2000]
+                finish_run(claimed["id"], "failed", error=message, elapsed_ms=elapsed)
+                log.warning("run %s MiniMax 提交失败: %s", claimed["id"], message)
+                return
+            mark_provider_submitted(claimed["id"], task_id, _next_poll())
+            log.info("run %s 已提交 MiniMax H3，远端任务 %s", claimed["id"], task_id)
+            return
         try:
             output, provider = execute_run(claimed)
         except Exception as exc:  # noqa: BLE001
@@ -104,6 +193,10 @@ def main() -> None:
         while _running:
             try:
                 fail_stale_runs(config.RUN_STALE_SECONDS)
+                for run in due_provider_runs(config.WORKER_BATCH):
+                    if not _running:
+                        break
+                    _poll_minimax(run)
                 for run in pending_runs(config.WORKER_BATCH):
                     if not _running:
                         break

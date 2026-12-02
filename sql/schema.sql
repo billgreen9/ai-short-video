@@ -28,6 +28,10 @@ CREATE TABLE IF NOT EXISTS sv_node_run (
   prompt            TEXT   NOT NULL DEFAULT '',
   output            JSONB,
   provider          TEXT,
+  provider_task_id  TEXT,
+  provider_status   TEXT,
+  provider_detail   JSONB,
+  next_poll_at      TIMESTAMPTZ,
   error             TEXT,
   elapsed_ms        INT,
   created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -38,6 +42,12 @@ CREATE TABLE IF NOT EXISTS sv_node_run (
     CHECK (status IN ('pending', 'running', 'succeeded', 'failed', 'canceled'))
 );
 
+-- 已有数据库的增量结构升级；远端任务 ID 与最近响应用于重启后恢复轮询。
+ALTER TABLE sv_node_run ADD COLUMN IF NOT EXISTS provider_task_id TEXT;
+ALTER TABLE sv_node_run ADD COLUMN IF NOT EXISTS provider_status TEXT;
+ALTER TABLE sv_node_run ADD COLUMN IF NOT EXISTS provider_detail JSONB;
+ALTER TABLE sv_node_run ADD COLUMN IF NOT EXISTS next_poll_at TIMESTAMPTZ;
+
 CREATE INDEX IF NOT EXISTS idx_sv_node_run_latest
   ON sv_node_run (graph_id, node_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_sv_node_run_pending
@@ -46,3 +56,6 @@ CREATE INDEX IF NOT EXISTS idx_sv_node_run_running
   ON sv_node_run (started_at) WHERE status = 'running';
 CREATE INDEX IF NOT EXISTS idx_sv_node_run_updated
   ON sv_node_run (graph_id, updated_at);
+CREATE INDEX IF NOT EXISTS idx_sv_node_run_provider_poll
+  ON sv_node_run (next_poll_at)
+  WHERE status = 'running' AND provider = 'minimax';

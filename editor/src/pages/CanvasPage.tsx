@@ -237,7 +237,11 @@ function Flow() {
           setMenu(null);
           setNodeMenu(node.id);
         }}
-        onSelectionChange={undefined}
+        onSelectionChange={({ nodes: selectedNodes }) => {
+          if (pickSourceFor || connectFrom || selectedNodes.length !== 1) return;
+          const selected = selectedNodes[0];
+          if (selected.data.kind === 'video_gen') openComposer(selected.id);
+        }}
         panOnDrag={handMode ? true : [1, 2]}
         selectionOnDrag={!handMode}
         selectionKeyCode="Shift"

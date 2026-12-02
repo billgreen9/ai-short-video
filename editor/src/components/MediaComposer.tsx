@@ -9,7 +9,6 @@ import {
   IconFolder,
   IconImage,
   IconPlus,
-  IconSpark,
   IconText,
   IconUpload,
   IconVideoBox,
@@ -43,8 +42,27 @@ function optionLabel(option: string | number) {
   return OPTION_LABELS[String(option)] ?? String(option);
 }
 
+// 图片节点尺寸：与后端白名单一致，切换比例时选中该比例的默认尺寸
+const IMAGE_SIZES: Record<string, string[]> = {
+  '16:9': ['256x144', '480x270', '640x360', '854x480', '960x540', '1280x720', '1920x1080'],
+  '9:16': ['144x256', '270x480', '360x640', '480x854', '540x960', '720x1280', '1080x1920'],
+  '1:1': ['320x320', '480x480', '512x512', '720x720', '1024x1024', '1280x1280', '1920x1920'],
+  '4:3': ['640x480'],
+  '3:4': ['480x640'],
+};
+
+const IMAGE_DEFAULT_SIZE: Record<string, string> = {
+  '16:9': '854x480',
+  '9:16': '480x854',
+  '1:1': '480x480',
+  '4:3': '640x480',
+  '3:4': '480x640',
+};
+
+const formatSize = (size: string) => size.replace('x', ' × ');
+
 /** 面板半宽 + 留白，用于把面板限制在窗口内 */
-const COMPOSER_HALF = 276;
+const COMPOSER_HALF = 364;
 
 export function MediaComposer() {
   const composerFor = useEditorStore((state) => state.composerFor);
@@ -169,25 +187,44 @@ export function MediaComposer() {
 
   const engine = String(node.data.params?.engine ?? 'ffmpeg');
 
-  // 图片节点的参数面板：模型 / 画面比例 / 分辨率
+  // 图片节点的参数面板：模型 / 画面比例 / 尺寸
   const ratioParam = spec.params.find((param) => param.key === 'ratio');
-  const qualityParam = spec.params.find((param) => param.key === 'quality');
-  const ratio = String(node.data.params?.ratio ?? ratioParam?.default ?? '9:16');
-  const quality = String(node.data.params?.quality ?? qualityParam?.default ?? '1K');
-  const model = String(node.data.params?.model ?? 'qwen-image2.1');
+  const modelParam = spec.params.find((param) => param.key === 'model');
+  const engineParam = spec.params.find((param) => param.key === 'engine');
+  const ratio = String(node.data.params?.ratio ?? ratioParam?.default ?? '4:3');
+  const imageSizeOptions = IMAGE_SIZES[ratio] ?? [];
+  const savedImageSize = String(node.data.params?.size ?? '');
+  const imageSize = imageSizeOptions.includes(savedImageSize)
+    ? savedImageSize
+    : IMAGE_DEFAULT_SIZE[ratio] ?? '640x480';
+  const model = String(node.data.params?.model ?? modelParam?.default ?? 'flux');
 
   // 视频节点：大模型引擎（火山/Flux）走豆包式面板，ffmpeg 保持下拉
-  const SIZE_RATIOS: Record<string, string> = {
-    '1024x1024': '1:1',
+  const isModelEngine = isVideo && engine !== 'ffmpeg';
+  const videoRatioParam = spec.params.find((param) => param.key === 'ratio');
+  const videoResolutionParam = spec.params.find((param) => param.key === 'resolution');
+  // 旧版节点只存了 size（3 档像素尺寸），换算成对应比例
+  const legacyRatio: Record<string, string> = {
     '768x1344': '9:16',
     '1344x768': '16:9',
+    '1024x1024': '1:1',
   };
-  const isModelEngine = isVideo && engine !== 'ffmpeg';
-  const sizeParam = spec.params.find((param) => param.key === 'size');
-  const videoSize = String(node.data.params?.size ?? sizeParam?.default ?? '768x1344');
-  const videoRatio = SIZE_RATIOS[videoSize] ?? videoSize;
+  const videoRatio = String(
+    node.data.params?.ratio ??
+      legacyRatio[String(node.data.params?.size ?? '')] ??
+      videoRatioParam?.default ??
+      '9:16',
+  );
+  const videoResolution = String(
+    node.data.params?.resolution ?? videoResolutionParam?.default ?? '480P',
+  );
+  // 分辨率档对应的 9:16 像素尺寸，用于面板里标注
+  const VIDEO_9_16_SIZES: Record<string, string> = {
+    '480P': '480×854',
+    '720P': '720×1280',
+    '1080P': '1080×1920',
+  };
   const videoDuration = Number(node.data.params?.duration ?? 5);
-  const videoFps = Number(node.data.params?.fps ?? 30);
 
   // 拖动面板空白处 = 拖动节点卡片，两者保持相对位置一起移动
   const startDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -378,69 +415,45 @@ export function MediaComposer() {
 
       {settingsOpen && isModelEngine && (
         <div className="gen-settings" ref={settingsRef}>
-          <div className="gs-section">
-            <div className="gs-label">模型</div>
-            <div className="gs-chips">
-              {['volcano', 'flux', 'ffmpeg'].map((value) => (
-                <button
-                  key={value}
-                  className={`gs-chip gs-engine ${engine === value ? 'active' : ''}`}
-                  onClick={() => {
-                    setParam('engine', value);
-                    if (value === 'ffmpeg') setSettingsOpen(false);
-                  }}
-                >
-                  {value !== 'ffmpeg' && <IconSpark size={13} />}
-                  <span className="gs-chip-text">{optionLabel(value)}</span>
-                </button>
-              ))}
-            </div>
-          </div>
+          <button className="gs-close" title="关闭" onClick={() => setSettingsOpen(false)}>
+            <IconX size={14} />
+          </button>
           <div className="gs-section">
             <div className="gs-label">画面比例</div>
-            <div className="gs-chips">
-              {(sizeParam?.options ?? []).map((value) => {
+            <div className="gs-chips gs-chips-ratio">
+              {(videoRatioParam?.options ?? []).map((value) => {
                 const key = String(value);
-                const label = SIZE_RATIOS[key] ?? key;
                 return (
                   <button
                     key={key}
-                    className={`gs-chip gs-ratio ${videoSize === key ? 'active' : ''}`}
-                    onClick={() => setParam('size', key)}
+                    className={`gs-chip gs-ratio ${videoRatio === key ? 'active' : ''}`}
+                    onClick={() => setParam('ratio', key)}
                   >
-                    <span className={`ratio-glyph rg-${label.replace(':', '-')}`} />
-                    <span className="gs-chip-text">{label}</span>
+                    <span className={`ratio-glyph rg-${key.replace(':', '-')}`} />
+                    <span className="gs-chip-text">{key}</span>
                   </button>
                 );
               })}
             </div>
           </div>
           <div className="gs-section">
-            <div className="gs-label">时长</div>
+            <div className="gs-label">分辨率</div>
             <div className="gs-chips">
-              {[3, 5, 8, 10].map((sec) => (
-                <button
-                  key={sec}
-                  className={`gs-chip gs-quality ${videoDuration === sec ? 'active' : ''}`}
-                  onClick={() => setParam('duration', sec)}
-                >
-                  <span className="gs-chip-text">{sec}s</span>
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="gs-section">
-            <div className="gs-label">帧率</div>
-            <div className="gs-chips">
-              {[24, 30].map((fps) => (
-                <button
-                  key={fps}
-                  className={`gs-chip gs-quality ${videoFps === fps ? 'active' : ''}`}
-                  onClick={() => setParam('fps', fps)}
-                >
-                  <span className="gs-chip-text">{fps} fps</span>
-                </button>
-              ))}
+              {(videoResolutionParam?.options ?? []).map((value) => {
+                const key = String(value);
+                return (
+                  <button
+                    key={key}
+                    className={`gs-chip gs-quality ${videoResolution === key ? 'active' : ''}`}
+                    onClick={() => setParam('resolution', key)}
+                  >
+                    <span className="gs-chip-text">{key}</span>
+                    {VIDEO_9_16_SIZES[key] && (
+                      <span className="gs-chip-sub">{VIDEO_9_16_SIZES[key]}</span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
           </div>
         </div>
@@ -448,15 +461,9 @@ export function MediaComposer() {
 
       {settingsOpen && !isVideo && (
         <div className="gen-settings" ref={settingsRef}>
-          <div className="gs-section">
-            <div className="gs-label">模型</div>
-            <div className="gs-chips">
-              <button className="gs-chip gs-model active" onClick={() => setParam('model', model)}>
-                <IconSpark size={13} />
-                <span className="gs-chip-text">{optionLabel(model)}</span>
-              </button>
-            </div>
-          </div>
+          <button className="gs-close" title="关闭" onClick={() => setSettingsOpen(false)}>
+            <IconX size={14} />
+          </button>
           <div className="gs-section">
             <div className="gs-label">画面比例</div>
             <div className="gs-chips">
@@ -466,7 +473,15 @@ export function MediaComposer() {
                   <button
                     key={key}
                     className={`gs-chip gs-ratio ${ratio === key ? 'active' : ''}`}
-                    onClick={() => setParam('ratio', key)}
+                    onClick={() =>
+                      updateNodeData(id, {
+                        params: {
+                          ...node.data.params,
+                          ratio: key,
+                          size: IMAGE_DEFAULT_SIZE[key],
+                        },
+                      })
+                    }
                   >
                     <span className={`ratio-glyph rg-${key.replace(':', '-')}`} />
                     <span className="gs-chip-text">{optionLabel(key)}</span>
@@ -476,21 +491,19 @@ export function MediaComposer() {
             </div>
           </div>
           <div className="gs-section">
-            <div className="gs-label">分辨率</div>
-            <div className="gs-chips">
-              {(qualityParam?.options ?? []).map((value) => {
-                const key = String(value);
-                return (
-                  <button
-                    key={key}
-                    className={`gs-chip gs-quality ${quality === key ? 'active' : ''}`}
-                    onClick={() => setParam('quality', key)}
-                  >
-                    <span className="gs-chip-text">{optionLabel(key)}</span>
-                  </button>
-                );
-              })}
-            </div>
+            <div className="gs-label">尺寸</div>
+            <select
+              className="gs-size-select"
+              value={imageSize}
+              onChange={(event) => setParam('size', event.target.value)}
+            >
+              {imageSizeOptions.map((size) => (
+                <option key={size} value={size}>
+                  {formatSize(size)}
+                  {size === IMAGE_DEFAULT_SIZE[ratio] ? '（默认）' : ''}
+                </option>
+              ))}
+            </select>
           </div>
         </div>
       )}
@@ -528,44 +541,71 @@ export function MediaComposer() {
           )}
         {!isVideo && (
           <>
-            <button
-              className={`model-chip ${settingsOpen ? 'open' : ''}`}
-              title="模型与画面设置"
-              onClick={() => setSettingsOpen((open) => !open)}
+            <select
+              className="model-chip"
+              title="图片模型"
+              value={model}
+              onChange={(event) => setParam('model', event.target.value)}
             >
-              <IconSpark size={11} />
-              {optionLabel(model)}
-              <IconChevronDown size={12} className="chip-chev" />
-            </button>
+              {(modelParam?.options ?? ['flux']).map((value) => {
+                const key = String(value);
+                return (
+                  <option key={key} value={key}>
+                    {optionLabel(key)}
+                  </option>
+                );
+              })}
+            </select>
             <button
               className={`param-chip ${settingsOpen ? 'open' : ''}`}
-              title="画面比例与分辨率"
+              title="画面比例与尺寸"
               onClick={() => setSettingsOpen((open) => !open)}
             >
-              {ratio} · {quality}
+              {ratio} · {formatSize(imageSize)}
               <IconChevronDown size={12} className="chip-chev" />
             </button>
           </>
         )}
         {isModelEngine && (
           <>
-            <button
-              className={`model-chip ${settingsOpen ? 'open' : ''}`}
-              title="视频模型与画面设置"
-              onClick={() => setSettingsOpen((open) => !open)}
+            <select
+              className="model-chip"
+              title="视频模型"
+              value={engine}
+              onChange={(event) => {
+                setParam('engine', event.target.value);
+                if (event.target.value === 'ffmpeg') setSettingsOpen(false);
+              }}
             >
-              <IconSpark size={11} />
-              {optionLabel(engine)}
-              <IconChevronDown size={12} className="chip-chev" />
-            </button>
+              {(engineParam?.options ?? ['volcano', 'ffmpeg']).map((value) => {
+                const key = String(value);
+                if (key === 'flux') return null;
+                return (
+                  <option key={key} value={key}>
+                    {optionLabel(key)}
+                  </option>
+                );
+              })}
+            </select>
             <button
               className={`param-chip ${settingsOpen ? 'open' : ''}`}
-              title="画面比例与时长"
+              title="画面比例与分辨率"
               onClick={() => setSettingsOpen((open) => !open)}
             >
-              {videoRatio} · {videoDuration}s
+              {videoRatio} · {videoResolution}
               <IconChevronDown size={12} className="chip-chev" />
             </button>
+            <label className="duration-slider" title="视频时长">
+              <input
+                type="range"
+                min={3}
+                max={10}
+                step={1}
+                value={videoDuration}
+                onChange={(event) => setParam('duration', Number(event.target.value))}
+              />
+              <span>{videoDuration}s</span>
+            </label>
           </>
         )}
         <span className={`composer-state ${run?.error ? 'is-error' : ''}`}>

@@ -60,7 +60,11 @@ def root() -> RedirectResponse:
 
 
 # 前端构建产物（npm run build 输出到 static/editor）
-if os.path.exists(os.path.join(config.EDITOR_DIR, "index.html")):
-    app.mount("/editor", StaticFiles(directory=config.EDITOR_DIR, html=True), name="editor")
-else:
-    log.warning("未找到前端产物 %s，/editor 暂不可用", config.EDITOR_DIR)
+# 始终挂载：uvicorn --reload 只监听 app 目录，前端后构建完成时不必重启后端也能访问
+if not os.path.exists(os.path.join(config.EDITOR_DIR, "index.html")):
+    log.warning("未找到前端产物 %s，/editor 将在构建完成后自动可用", config.EDITOR_DIR)
+app.mount(
+    "/editor",
+    StaticFiles(directory=config.EDITOR_DIR, html=True, check_dir=False),
+    name="editor",
+)

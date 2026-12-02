@@ -47,13 +47,13 @@ def generate(
     out_path: str,
     motion: str = "zoom_in",
     duration: float = 5,
-    fps: int = 30,
+    fps: int = 20,
     size: str | None = None,
 ) -> str:
     """把静态图渲染成运镜视频，返回本地路径。"""
     width, height = parse_size(size)
     duration = max(1.0, min(30.0, float(duration)))
-    fps = 24 if int(fps) == 24 else 30
+    fps = int(fps) if int(fps) in (20, 25, 30) else 20
     vf = build_filter(motion, width, height, fps, duration)
 
     cmd = [
@@ -91,13 +91,13 @@ def morph(
     end_path: str,
     out_path: str,
     duration: float = 5,
-    fps: int = 30,
+    fps: int = 20,
     size: str | None = None,
 ) -> str:
     """两张图之间做整段交叉过渡，返回本地路径。"""
     width, height = parse_size(size)
     duration = max(1.0, min(30.0, float(duration)))
-    fps = 24 if int(fps) == 24 else 30
+    fps = int(fps) if int(fps) in (20, 25, 30) else 20
 
     scale = (
         f"scale={width}:{height}:force_original_aspect_ratio=increase,"

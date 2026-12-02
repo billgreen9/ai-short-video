@@ -23,7 +23,7 @@
 - 时间轴剪辑、多轨音频（那是 video-cutter 的职责）
 - 多用户 / 权限 / 团队协作
 - 移动端适配
-- 云端视频大模型（视频节点先用 ffmpeg 运镜兜底，provider 留扩展口）
+- 除已实现的 MiniMax H3 外，其他云端视频大模型（视频节点默认使用 ffmpeg 运镜，付费模型需显式选择）
 
 ### 1.3 技术选型（已确认）
 
@@ -34,7 +34,7 @@
 | 数据库 | PostgreSQL（`short-video` 库，表前缀 `sv_`） |
 | 素材存储 | asset-store（`http://127.0.0.1:8083`） |
 | 图片生成 | qwen-image2.1 代理 `http://127.0.0.1:50011` |
-| 视频生成 | ffmpeg 运镜（本地 `/Users/liuquan/.local/bin/ffmpeg`） |
+| 视频生成 | ffmpeg 运镜（默认）、Flux、火山方舟、MiniMax H3 官方 API |
 | 端口 | 后端 `8010`，前端 dev `8011` |
 | 数据库 | PostgreSQL `short-video` 库（表前缀 `sv_`） |
 
@@ -213,6 +213,10 @@ CREATE TABLE IF NOT EXISTS sv_node_run (
   params            JSONB  NOT NULL DEFAULT '{}'::jsonb,
   output            JSONB,                               -- { "url": "...", "width": 768, "height": 1344 }
   provider          TEXT,
+  provider_task_id  TEXT,      -- MiniMax 等远端异步任务 ID
+  provider_status   TEXT,      -- queued/running/succeeded/failed/cancelled
+  provider_detail   JSONB,     -- 最近一次远端任务响应，用于恢复下载与排障
+  next_poll_at      TIMESTAMPTZ,
   error             TEXT,
   elapsed_ms        INT,
   created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -229,6 +233,10 @@ CREATE INDEX IF NOT EXISTS idx_sv_node_run_pending
 -- 超时兜底扫描
 CREATE INDEX IF NOT EXISTS idx_sv_node_run_running
   ON sv_node_run (started_at) WHERE status = 'running';
+-- MiniMax 异步任务到点轮询
+CREATE INDEX IF NOT EXISTS idx_sv_node_run_provider_poll
+  ON sv_node_run (next_poll_at)
+  WHERE status = 'running' AND provider = 'minimax';
 ```
 
 约定：
@@ -403,6 +411,7 @@ class Provider(Protocol):
 
 - `providers/image_qwen.py` → 调 `http://127.0.0.1:50011`，返回 PNG 二进制流，直接存盘再传云盘
 - `providers/video_ffmpeg.py` → 见第 8 节
+- `providers/video_minimax.py` → MiniMax H3 官方 API，拆分 submit/query/download，见 8.4
 - `providers/text_stub.py` → 文本节点不调模型，直接把 prompt 透传（后续接 LLM 再做润色）
 
 > 注意：qwen-image 代理返回的是**二进制图片流**，不能按 JSON 解析；任务状态写库前需清洗 NUL 字节，否则 PostgreSQL 写入失败（video-cutter 已踩过这个坑）。
@@ -443,6 +452,162 @@ ffmpeg -y -loop 1 -i in.png -t 5 -r 30 \
 - 输出尺寸必须为偶数（`scale=trunc(iw/2)*2:trunc(ih/2)*2`）
 - ffmpeg 进程加 180s 超时，超时 kill 并置 `failed`
 - 失败时保留 stderr 尾部 500 字符进 `error` 字段，方便前端展示
+
+### 8.4 MiniMax H3 官方 API 异步对接（已实现）
+
+#### 8.4.1 边界与代码职责
+
+MiniMax 对接全部位于 Python 后端，与 `editor/` 分离；前端不持有密钥，也不使用 TypeScript 直接请求 MiniMax。
+
+| 文件 | 职责 |
+| --- | --- |
+| `app/services/providers/video_minimax.py` | 官方 API 请求、参数校验、首尾帧组装、错误解析、视频下载 |
+| `app/services/executor.py` | 解析画布输入，拆分 H3 的提交、查询与完成三个阶段 |
+| `app/workers/node_worker.py` | 非阻塞提交与到点轮询，回写最终产物 |
+| `app/services/runs.py` | `sv_node_run` 的远端任务状态持久化与到期任务查询 |
+| `app/api/runs.py` | 向前端/SSE 返回 `provider_task_id`、`provider_status` |
+| `sql/schema.sql` | 异步任务字段与轮询索引的幂等建表/升级 |
+
+#### 8.4.2 配置
+
+配置放项目根目录 `.env`，该文件已在 `.gitignore` 中，不得提交真实密钥：
+
+```bash
+MINIMAX_API_KEY=真实密钥
+# 以下均有默认值，通常无需配置
+MINIMAX_BASE_URL=https://api.minimax.cn
+MINIMAX_VIDEO_MODEL=MiniMax-H3
+MINIMAX_VIDEO_POLL_SECONDS=10
+MINIMAX_VIDEO_TIMEOUT=3600
+```
+
+修改后执行 `./start.sh -p 8010`，同时重启 API 与独立 worker。
+
+**ID 与配置的边界：**`MINIMAX_API_KEY` 是长期配置；`sv_node_run.id` 是项目内部任务 ID；`provider_task_id` 是 MiniMax 返回的远端任务 ID。手动 curl 示例里的 `MINIMAX_TASK_ID` 仅是当前 shell 的临时变量，不属于项目配置，也不是异步任务的存储位置。
+
+#### 8.4.3 官方接口与输入契约
+
+| 操作 | 官方接口 |
+| --- | --- |
+| 创建任务 | `POST https://api.minimax.cn/v2/video_generation` |
+| 查询任务 | `GET https://api.minimax.cn/v2/query/video_generation/{task_id}` |
+
+视频节点选择 `params.engine=minimax_h3`，默认使用官方模型 ID `MiniMax-H3`，可通过 `MINIMAX_VIDEO_MODEL` 覆盖。
+
+| 参数 | 规则 |
+| --- | --- |
+| `prompt` | 必填，节点提示词与上游文本拼接，最多 7000 字符 |
+| `duration` | 4～15 秒整数 |
+| `resolution` | `768P` / `2K`；旧画布 `480P` / `720P` / `1080P` 自动映射为 `768P` |
+| `ratio` | `21:9` / `16:9` / `4:3` / `1:1` / `3:4` / `9:16` |
+| 图片输入 | 0 张为文生视频；1 张为 `first_frame`；2 张依次为 `first_frame`、`last_frame`；超过 2 张报错 |
+
+图生视频的输出比例由输入图片决定，不向官方传固定 `ratio`。公网图片直接传 URL；localhost、私网 IP 等 MiniMax 无法访问的图片由 Python 下载并转换为 data URL。
+
+#### 8.4.4 异步任务流程
+
+```text
+POST 单节点运行
+  → INSERT sv_node_run(status=pending)
+  → 接口立即返回 202，不等待视频生成
+  → worker 领取任务，UPDATE status=running
+  → Python 调 MiniMax 创建接口
+  → 保存 provider='minimax'、provider_task_id、provider_status='queued'、next_poll_at
+  → 释放 video 并发槽位，不阻塞其他节点
+  → worker 每轮扫描 next_poll_at 到期的 running 任务
+  → 查询 MiniMax，保存 provider_status/provider_detail，并安排下次轮询
+  → succeeded：先保存远端成功响应，再下载视频、ffprobe、上传 asset-store
+  → UPDATE status=succeeded、output、elapsed_ms、finished_at
+  → SSE 将最终状态推送给画布
+```
+
+项目内部 `status` 与 MiniMax `provider_status` 分开存储：远端排队/生成期间，内部任务保持 `running`；远端失败、取消或本地下载上传失败时，内部任务进入 `failed` 并记录 `error`。
+
+#### 8.4.5 PostgreSQL 持久化
+
+任务存于 `short-video` 库的 **`sv_node_run`** 表，`sv_graph` 只保存画布结构，不保存运行态。
+
+| 字段 | 用途 |
+| --- | --- |
+| `id` | 项目内部 run ID |
+| `provider` | MiniMax 任务固定为 `minimax` |
+| `provider_task_id` | MiniMax 返回的 `task_id`，重启后继续查询的依据 |
+| `provider_status` | `queued` / `running` / `succeeded` / `failed` / `cancelled` |
+| `provider_detail` | 最近一次完整查询响应；成功时含 `content.url` |
+| `next_poll_at` | 下次查询时间，配合部分索引扫描 |
+| `output` | 最终 asset-store 视频 URL、宽高、时长、模型、比例等 |
+| `error` / `elapsed_ms` | 失败原因与包含异步等待在内的总耗时 |
+
+普通同步任务仍按 `RUN_STALE_SECONDS` 做中断清理；已有 `provider_task_id` 的异步任务由 `MINIMAX_VIDEO_TIMEOUT` 单独控制，不会被普通 30 分钟 stale 规则误杀。
+
+#### 8.4.6 重启恢复与完成阶段
+
+- worker 重启后从 PostgreSQL 查询 `provider='minimax'`、`status='running'` 且已到 `next_poll_at` 的任务，不重新创建 MiniMax 任务。
+- 查询到远端成功后，先把含 `content.url` 的响应写入 `provider_detail`，再执行下载和上传；若 worker 在该阶段退出，重启后可利用已保存的地址继续完成，无需重新提交。
+- 默认每 10 秒查询一次，避免频繁请求官方接口；默认 3600 秒仍未完成则标记失败。
+- H3 等待期间不占用 Redis `video` 并发槽，避免慢任务阻塞 ffmpeg 等本地视频任务。
+
+#### 8.4.7 查询响应与最终产物
+
+`GET /api/runs/{run_id}`、节点最新状态接口和 SSE 均额外返回：
+
+```json
+{
+  "run_id": 88,
+  "status": "running",
+  "provider": "minimax",
+  "provider_task_id": "424010985738629",
+  "provider_status": "running"
+}
+```
+
+成功后的 `output` 示例：
+
+```json
+{
+  "kind": "video",
+  "url": "https://asset-store.example/canvas/video.mp4",
+  "width": 1920,
+  "height": 1080,
+  "duration": 5.0,
+  "engine": "minimax_h3",
+  "model": "MiniMax-H3",
+  "task_id": "424010985738629",
+  "resolution": "768P",
+  "ratio": "16:9"
+}
+```
+
+#### 8.4.8 测试约定与手动验证
+
+遵循 `.cursor/rules/minimax-testing.mdc`：MiniMax 自动化测试暂时全部跳过，H3 只手动测试；开发或自动化验证需要视频时，用 ffmpeg 临时生成运镜视频，产物放 `tmp/` 并在验证后清理。
+
+手动测试时先在当前 shell 加载 `.env`，再调用官方接口：
+
+```bash
+set -a
+source .env
+set +a
+
+curl --request POST \
+  --url 'https://api.minimax.cn/v2/video_generation' \
+  --header "Authorization: Bearer ${MINIMAX_API_KEY}" \
+  --header 'Content-Type: application/json' \
+  --data '{
+    "model": "MiniMax-H3",
+    "content": [{"type":"text","text":"清晨海边，镜头缓慢推进"}],
+    "resolution": "768P",
+    "duration": 4,
+    "ratio": "16:9"
+  }'
+
+# 将 <task_id> 替换为创建接口的真实返回值
+curl --request GET \
+  --url 'https://api.minimax.cn/v2/query/video_generation/<task_id>' \
+  --header "Authorization: Bearer ${MINIMAX_API_KEY}"
+```
+
+官方文档：[创建任务](https://platform.minimaxi.com/docs/api-reference/video-generation-v2-create)、[查询任务](https://platform.minimaxi.com/docs/api-reference/video-generation-v2-query)。
 
 ---
 
@@ -596,7 +761,7 @@ app.add_middleware(
 
 ## 12. 风险与待定
 
-1. **视频真模型**：ffmpeg 运镜只是兜底，后续接即梦/可灵/豆包需要异步任务轮询，provider 接口已预留（`generate` 内部自行处理轮询）
+1. **视频真模型**：MiniMax H3 已采用 DB 持久化的非阻塞轮询（见 8.4）；即梦/可灵等其他异步 provider 应复用该模式，不得在 worker 内长时间阻塞等待
 2. **图片生成质量**：qwen-image2.1 是本地服务，单实例串行，图片节点并发上限只能 1–2，否则排队变长
 3. **大文件上传**：视频素材可能几十 MB，需给 `POST /api/assets/upload` 配 `max_upload_size` 与超时
 4. **多输入端口**：本期所有输入端口 `maxEdges=1`，若后续要做「多图参考视频」，需扩展 `inputs` 为数组并在 fingerprint 计算中排序

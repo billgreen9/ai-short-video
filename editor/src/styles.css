@@ -453,7 +453,6 @@ button {
   font-size: 12px;
   white-space: nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .project-menu button:hover {
@@ -497,7 +496,6 @@ button {
   font-size: 12px;
   white-space: nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .menu-del {
@@ -1376,7 +1374,7 @@ video.preview {
   top: 8px;
   right: 8px;
   bottom: 8px;
-  width: 325px;
+  width: 390px;
   max-width: calc(100vw - 80px);
   display: flex;
   flex-direction: column;
@@ -2233,8 +2231,9 @@ button.warn {
 .composer {
   position: absolute;
   transform: translateX(-50%);
-  width: 520px;
+  width: 696px;
   max-width: calc(100vw - 24px);
+  min-height: 294px;
   background: rgba(23, 25, 32, 0.98);
   border: 1px solid #2b2f3a;
   border-radius: 18px;
@@ -2496,6 +2495,7 @@ button.warn {
 }
 
 .composer-input {
+  flex: 1;
   width: 100%;
   background: transparent;
   border: none;
@@ -2517,6 +2517,32 @@ button.warn {
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+.duration-slider {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 9px;
+  background: #23262e;
+  border: 1px solid #2c2f38;
+  border-radius: 9px;
+  color: #c6ccdb;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.duration-slider input {
+  width: 92px;
+  margin: 0;
+  accent-color: #818cf8;
+  cursor: pointer;
+}
+
+.duration-slider span {
+  min-width: 25px;
+  text-align: right;
 }
 
 /* 图片节点：模型 / 参数入口 chip */
@@ -2573,6 +2599,27 @@ button.warn {
   z-index: 6;
 }
 
+.gs-close {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  color: #8b93a7;
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.gs-close:hover {
+  color: #e5e7eb;
+  background: #30333c;
+}
+
 .gs-label {
   font-size: 12px;
   color: #8b93a7;
@@ -2621,7 +2668,7 @@ button.warn {
 }
 
 .gs-chips .gs-model {
-  flex: none;
+  flex: 1;
   flex-direction: row;
   gap: 8px;
   height: 44px;
@@ -2640,6 +2687,46 @@ button.warn {
   font-size: 13px;
 }
 
+.gs-chip-sub {
+  font-size: 10px;
+  color: #7c8698;
+}
+
+.gs-chip.active .gs-chip-sub {
+  color: #c9cede;
+}
+
+.gs-size-select {
+  width: 100%;
+  height: 42px;
+  padding: 0 12px;
+  color: #d7dbea;
+  background: #2a2c33;
+  border: 1px solid #343741;
+  border-radius: 10px;
+  font-size: 13px;
+  outline: none;
+  cursor: pointer;
+}
+
+.gs-size-select:focus {
+  border-color: #626775;
+}
+
+/* 视频节点：6 档比例压在一行，图标在上、文字在下 */
+.gs-chips-ratio {
+  gap: 4px;
+}
+
+.gs-chips-ratio .gs-chip {
+  height: 64px;
+  padding: 4px 0;
+}
+
+.gs-chips-ratio .gs-chip-text {
+  font-size: 11px;
+}
+
 .ratio-glyph {
   display: block;
   border: 1.4px solid currentColor;
@@ -2652,6 +2739,7 @@ button.warn {
 .rg-16-9 { width: 16px; height: 10px; }
 .rg-3-4 { width: 12px; height: 16px; }
 .rg-4-3 { width: 16px; height: 12px; }
+.rg-21-9 { width: 20px; height: 9px; border-radius: 2px; }
 
 .composer-state {
   flex: 1;

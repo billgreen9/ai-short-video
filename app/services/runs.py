@@ -254,6 +254,49 @@ def claim_run(run_id: int) -> dict | None:
     )
 
 
+def mark_provider_submitted(run_id: int, task_id: str, next_poll_at: datetime) -> None:
+    db.execute(
+        """
+        UPDATE sv_node_run
+        SET provider = 'minimax', provider_task_id = %s, provider_status = 'queued',
+            provider_detail = NULL, next_poll_at = %s, updated_at = now()
+        WHERE id = %s AND status = 'running'
+        """,
+        (task_id, next_poll_at, run_id),
+    )
+
+
+def due_provider_runs(limit: int) -> list[dict]:
+    return db.fetch_all(
+        """
+        SELECT * FROM sv_node_run
+        WHERE status = 'running' AND provider = 'minimax'
+          AND provider_task_id IS NOT NULL
+          AND (next_poll_at IS NULL OR next_poll_at <= now())
+        ORDER BY id
+        LIMIT %s
+        """,
+        (limit,),
+    )
+
+
+def update_provider_task(
+    run_id: int,
+    status: str,
+    detail: dict,
+    next_poll_at: datetime | None,
+) -> None:
+    db.execute(
+        """
+        UPDATE sv_node_run
+        SET provider_status = %s, provider_detail = %s,
+            next_poll_at = %s, updated_at = now()
+        WHERE id = %s AND status = 'running'
+        """,
+        (status, Jsonb(detail), next_poll_at, run_id),
+    )
+
+
 def finish_run(
     run_id: int,
     status: str,
@@ -265,7 +308,7 @@ def finish_run(
         """
         UPDATE sv_node_run
         SET status = %s, output = %s, error = %s, elapsed_ms = %s,
-            finished_at = now(), updated_at = now()
+            next_poll_at = NULL, finished_at = now(), updated_at = now()
         WHERE id = %s
         """,
         (status, Jsonb(output) if output is not None else None, error, elapsed_ms, run_id),
@@ -303,6 +346,7 @@ def fail_stale_runs(seconds: int) -> int:
         SET status = 'failed', error = '任务中断（worker 重启或超时）',
             finished_at = now(), updated_at = now()
         WHERE status = 'running' AND started_at < %s
+          AND provider_task_id IS NULL
         """,
         (cutoff,),
     )

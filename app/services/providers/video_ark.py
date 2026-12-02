@@ -11,12 +11,6 @@ from . import ProviderError
 
 log = logging.getLogger(__name__)
 
-_RATIO_BY_SIZE = {
-    "768x1344": "9:16",
-    "1344x768": "16:9",
-    "1024x1024": "1:1",
-}
-
 
 def _headers() -> dict:
     if not config.ARK_API_KEY:
@@ -33,10 +27,9 @@ def _image_to_data_url(path: str) -> str:
         return f"data:{mime};base64,{base64.b64encode(fh.read()).decode()}"
 
 
-def _build_text(prompt: str, duration: float, size: str | None, has_image: bool) -> str:
+def _build_text(prompt: str, duration: float, ratio: str | None, has_image: bool) -> str:
     flags = [f"--duration {max(1, int(round(duration)))}", "--watermark false"]
     # 图生视频的输出比例跟随首帧，不允许再指定 --ratio
-    ratio = _RATIO_BY_SIZE.get(size or "")
     if ratio and not has_image:
         flags.insert(0, f"--ratio {ratio}")
     return f"{prompt} {' '.join(flags)}"
@@ -53,13 +46,13 @@ def generate(
     image_path: str | None,
     out_path: str,
     duration: float,
-    size: str | None,
+    ratio: str | None,
 ) -> str:
     headers = _headers()
     tasks_url = f"{config.ARK_BASE_URL}/contents/generations/tasks"
 
     content: list[dict] = [
-        {"type": "text", "text": _build_text(prompt, duration, size, bool(image_path))}
+        {"type": "text", "text": _build_text(prompt, duration, ratio, bool(image_path))}
     ]
     if image_path:
         content.append(

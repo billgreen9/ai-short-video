@@ -1,0 +1,12 @@
+---
+description: MiniMax 测试隔离与 ffmpeg 临时视频替代规则
+alwaysApply: true
+---
+
+# MiniMax 测试规则
+
+- 暂时跳过所有 MiniMax 相关自动化测试，不在测试脚本、测试套件或启动流程中调用真实 MiniMax API、创建远端任务或产生调用费用。
+- MiniMax H3 仅采用手动测试，不将 H3 生成流程纳入自动化验证。
+- 开发、自动化测试或演示需要视频素材时，一律使用 ffmpeg 临时生成运镜视频，不使用 MiniMax 生成视频作为测试前置条件。
+- 优先复用项目现有 ffmpeg 运镜能力；临时产物统一放入项目 `tmp` 目录，验证完成后清理，不覆盖正式素材。
+- 新增 MiniMax 测试代码时应明确标记跳过并注明「MiniMax H3 使用手动测试」。

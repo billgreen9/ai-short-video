@@ -7,7 +7,7 @@ import time
 import requests
 
 from ... import config
-from . import ProviderError, video_ffmpeg
+from . import ProviderError, normalize_flux_size, video_ffmpeg
 
 log = logging.getLogger(__name__)
 
@@ -20,7 +20,7 @@ def _alive() -> bool:
         return False
 
 
-def _ensure_service() -> None:
+def ensure_service() -> None:
     """服务未启动时按本机约定拉起（见 ~/tools/Flux2Klein/run.sh）。"""
     if _alive():
         return
@@ -51,7 +51,7 @@ def _ensure_service() -> None:
     raise ProviderError(f"Flux 服务启动超时（{config.FLUX_START_WAIT}s），详见 {log_path}")
 
 
-def _generate_frame(prompt: str, size: str, source_path: str | None, out_path: str) -> str:
+def generate_frame(prompt: str, size: str, source_path: str | None, out_path: str) -> str:
     """用 FLUX 生成目标帧：有首帧走编辑接口，否则走文生图。"""
     try:
         if source_path:
@@ -90,10 +90,10 @@ def generate(
     fps: int,
     work_dir: str,
 ) -> str:
-    _ensure_service()
-    frame_size = size or "768x1344"
+    ensure_service()
+    frame_size = normalize_flux_size(size or "768x1344", maximum=2048)
     target_path = os.path.join(work_dir, "flux_target.png")
-    _generate_frame(prompt, frame_size, source_path, target_path)
+    generate_frame(prompt, frame_size, source_path, target_path)
 
     if source_path:
         video_ffmpeg.morph(
