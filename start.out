@@ -28,3 +28,4 @@ computing gzip size...
   前端开发: cd editor && ./start.sh  (8011, HMR)
 ============================================
 [run] 日志: app.log / worker.log / vite-watch.log
+./start.sh: line 182: 55724 Killed: 9               env PORT="$PORT" python -m uvicorn app.main:app "${UVICORN_ARGS[@]}" >> "$SERVER_LOG" 2>&1
