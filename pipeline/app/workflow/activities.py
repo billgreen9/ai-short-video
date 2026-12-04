@@ -12,7 +12,7 @@ from temporalio import activity
 
 from ..db.base import SessionLocal
 from ..db.models import Story
-from ..domain import asset_service, story_service
+from ..domain import asset_service, audio_service, story_service
 
 log = logging.getLogger(__name__)
 
@@ -77,6 +77,16 @@ def generate_composition_assets_activity(story_id: int) -> dict[str, Any]:
     try:
         summary = asset_service.generate_composition_assets(session, story_id)
         return {"story_id": story_id, "compositions": summary}
+    finally:
+        session.close()
+
+
+@activity.defn(name="synthesize_story_audio")
+def synthesize_story_audio_activity(story_id: int) -> dict[str, Any]:
+    session = _session()
+    try:
+        summary = audio_service.synthesize_story_audio(session, story_id)
+        return {"story_id": story_id, "audio": summary}
     finally:
         session.close()
 

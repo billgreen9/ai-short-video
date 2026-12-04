@@ -19,6 +19,7 @@ from .activities import (
     generate_scene_assets_activity,
     mark_story_failed_activity,
     split_script_activity,
+    synthesize_story_audio_activity,
 )
 from .workflows import ProductionWorkflow
 
@@ -45,6 +46,7 @@ async def main() -> None:
                 generate_character_assets_activity,
                 generate_scene_assets_activity,
                 generate_composition_assets_activity,
+                synthesize_story_audio_activity,
                 mark_story_failed_activity,
             ],
             activity_executor=activity_executor,

@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from ..db.base import get_session
 from ..db.models import Asset, Character, Review, Scene, Shot, Story
-from ..domain import asset_service, story_service
+from ..domain import asset_service, audio_service, story_service
 from ..schemas import CreateStoryRequest, StoryDTO
 from ..workflow.starter import start_production_workflow
 
@@ -94,6 +94,8 @@ def _scene_dto(session: Session, s: Scene) -> dict[str, Any]:
 
 
 def _shot_dto(session: Session, s: Shot) -> dict[str, Any]:
+    audio_versions = asset_service.list_versions(session, s.story_id, "AUDIO", "shot", s.shot_id)
+    audio_asset = audio_versions[-1] if audio_versions else None
     return {
         "id": s.id,
         "shot_id": s.shot_id,
@@ -108,8 +110,13 @@ def _shot_dto(session: Session, s: Shot) -> dict[str, Any]:
         "status": s.status,
         "current_asset": _asset_dto(session, _current_asset(session, s.current_asset_id)),
         "versions": _versions_dto(session, s.story_id, "COMPOSITION", "shot", s.shot_id),
-        "needs_lipsync": s.needs_lipsync,
+        "audio_url": s.audio_url,
+        "audio_duration_sec": s.audio_duration_sec,
         "duration_sec": s.duration_sec,
+        "camera_motion": s.camera_motion,
+        "need_multi_image": s.need_multi_image,
+        "needs_lipsync": s.needs_lipsync,
+        "audio_asset": _asset_dto(session, audio_asset),
     }
 
 
@@ -227,3 +234,17 @@ def regenerate_shot(
     outcome = asset_service.regenerate_shot(session, shot_id, req.note)
     shot = session.get(Shot, shot_id)
     return {"status": outcome.status, "attempts": outcome.attempts, "shot": _shot_dto(session, shot)}
+
+
+@router.post("/stories/{story_id}/audio")
+def synthesize_story_audio(story_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
+    summary = audio_service.synthesize_story_audio(session, story_id)
+    story = session.get(Story, story_id)
+    return {"story_id": story_id, "audio": summary, "status": story.status if story else None}
+
+
+@router.post("/shots/{shot_id}/audio/regenerate")
+def regenerate_shot_audio(shot_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
+    outcome = audio_service.regenerate_shot_audio(session, shot_id)
+    shot = session.get(Shot, shot_id)
+    return {"outcome": outcome, "shot": _shot_dto(session, shot)}

@@ -58,12 +58,20 @@ class ProductionWorkflow:
             retry_policy=ACTIVITY_RETRY,
         )
 
+        audio_result = await workflow.execute_activity(
+            "synthesize_story_audio",
+            story_id,
+            start_to_close_timeout=timedelta(minutes=20),
+            retry_policy=ACTIVITY_RETRY,
+        )
+
         return {
             "story_id": story_id,
-            "status": "composition_ready",
+            "status": "audio_ready",
             "expand": expand_result,
             "split": split_result,
             "characters": character_result,
             "scenes": scene_result,
             "compositions": composition_result,
+            "audio": audio_result,
         }

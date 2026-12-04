@@ -20,7 +20,7 @@ class Story(Base):
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     title: Mapped[str] = mapped_column(Text, default="")
     raw_text: Mapped[str] = mapped_column(Text)
-    # DRAFT / PRODUCING / SCRIPT_READY / ASSETS_READY / COMPOSITION_READY / REVIEW_FAILED / COMPLETED / FAILED / CANCELED
+    # DRAFT / PRODUCING / SCRIPT_READY / ASSETS_READY / COMPOSITION_READY / AUDIO_READY / REVIEW_FAILED / COMPLETED / FAILED / CANCELED
     status: Mapped[str] = mapped_column(String(32), default="DRAFT", index=True)
     config: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
     workflow_id: Mapped[str | None] = mapped_column(String(128), nullable=True)

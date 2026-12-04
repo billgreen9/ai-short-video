@@ -80,6 +80,19 @@ class Settings:
     review_max_retries: int = 3
     vl_model: str = "qwen-vl"
 
+    # ---- 火山 TTS（经 video-cutter 阻塞代理，云端，不占本机模型内存）----
+    tts_proxy_base: str = "http://127.0.0.1:8026"
+    tts_timeout: int = 300
+    tts_sample_rate: int = 24000
+    tts_speech_rate: int = 0
+    tts_loudness_rate: int = 0
+    tts_voice_fallback: bool = True       # 主音色失败时换默认音色兜底
+    default_voice_male: str = "zh_male_m191_uranus_bigtts"
+    default_voice_female: str = "zh_female_xiaohe_uranus_bigtts"
+    default_voice_neutral: str = "zh_female_vv_uranus_bigtts"
+    # 无台词镜头默认时长（秒），与设计 §7.6 表格 1.5–2.5s 对齐
+    silent_shot_duration: float = 2.0
+
     # ---- 媒体 ----
     ffmpeg_bin: str = "/Users/liuquan/.local/bin/ffmpeg"
     ffprobe_bin: str = "/Users/liuquan/.local/bin/ffprobe"
@@ -112,6 +125,14 @@ def _env_bool(name: str, default: bool) -> bool:
     return value.strip().lower() in ("1", "true", "yes", "on", "y")
 
 
+def _env_float(name: str, default: float) -> float:
+    value = os.environ.get(name)
+    try:
+        return float(value) if value not in (None, "") else default
+    except ValueError:
+        return default
+
+
 def load_settings() -> Settings:
     # 1) 本模块 .env
     _load_env_file(PIPELINE_ROOT / ".env")
@@ -136,6 +157,13 @@ def load_settings() -> Settings:
         qwen_vl_base=_env("VL_API_BASE", Settings.qwen_vl_base).rstrip("/"),
         image_provider=_env("IMAGE_PROVIDER", Settings.image_provider),
         review_enabled=_env_bool("REVIEW_ENABLED", Settings.review_enabled),
+        tts_proxy_base=_env("TTS_PROXY_BASE", Settings.tts_proxy_base).rstrip("/"),
+        tts_voice_fallback=_env_bool("TTS_VOICE_FALLBACK", Settings.tts_voice_fallback),
+        default_voice_male=_env("DEFAULT_VOICE_MALE", Settings.default_voice_male),
+        default_voice_female=_env("DEFAULT_VOICE_FEMALE", Settings.default_voice_female),
+        default_voice_neutral=_env("DEFAULT_VOICE_NEUTRAL", Settings.default_voice_neutral),
+        pre_roll=_env_float("PRE_ROLL", Settings.pre_roll),
+        post_roll=_env_float("POST_ROLL", Settings.post_roll),
         flux_home=_env("FLUX_SERVICE_HOME", Settings.flux_home),
         qwen_image_home=_env("IMAGE_SERVICE_HOME", Settings.qwen_image_home),
         log_level=_env("LOG_LEVEL", Settings.log_level),
