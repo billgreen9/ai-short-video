@@ -39,6 +39,10 @@ class FaceBoxRequest(BaseModel):
     bbox: list[int]
 
 
+class FaceSelectRequest(BaseModel):
+    index: int
+
+
 # ---------- 资产序列化 ----------
 
 def _review_dto(session: Session, asset: Asset) -> dict[str, Any] | None:
@@ -151,6 +155,8 @@ def _shot_dto(session: Session, s: Shot) -> dict[str, Any]:
         "talk_bbox": talk_params.get("bbox"),
         "facebox_bbox": facebox_params.get("bbox"),
         "facebox_edited": bool(facebox_params.get("edited")),
+        "facebox_faces": facebox_params.get("faces") or [],
+        "facebox_selected": facebox_params.get("selected", 0),
     }
 
 
@@ -359,6 +365,15 @@ def edit_shot_face_box(
     shot_id: int, req: FaceBoxRequest, session: Session = Depends(get_session)
 ) -> dict[str, Any]:
     outcome = lip_service.edit_shot_face_box(session, shot_id, req.bbox)
+    shot = session.get(Shot, shot_id)
+    return {"outcome": outcome, "shot": _shot_dto(session, shot)}
+
+
+@router.post("/shots/{shot_id}/facebox/select")
+def select_shot_face(
+    shot_id: int, req: FaceSelectRequest, session: Session = Depends(get_session)
+) -> dict[str, Any]:
+    outcome = lip_service.select_shot_face(session, shot_id, req.index)
     shot = session.get(Shot, shot_id)
     return {"outcome": outcome, "shot": _shot_dto(session, shot)}
 

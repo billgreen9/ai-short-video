@@ -236,9 +236,9 @@ def stage_face_detect(
         ref_id=shot.shot_id,
         local_path=overlay_png,
         url=overlay_url,
-        model_name="dwpose",
-        params={"faces": faces, "bbox": bbox, "edited": False, "width": det.get("width"),
-                "height": det.get("height")},
+        model_name="yunet+dwpose",
+        params={"faces": faces, "selected": det.get("selected", 0), "bbox": bbox,
+                "edited": False, "width": det.get("width"), "height": det.get("height")},
         source_asset_ids=source_ids,
         review_status="CANDIDATE",
     )
@@ -271,6 +271,39 @@ def stage_face_detect(
     }
 
 
+def _refresh_crop(
+    session: Session,
+    story: Story,
+    shot: Shot,
+    facebox: Asset,
+    bbox: list[int],
+    model_name: str,
+    edited: bool,
+) -> None:
+    """按指定框重出 FACECROP 预览（在 conda 子进程内裁脸），落新版本 CANDIDATE。"""
+    comp = session.get(Asset, shot.current_asset_id) if shot.current_asset_id else None
+    comp_local = _ensure_local(session, comp) if comp else None
+    if not comp_local:
+        return
+    crop_png = _media_path(
+        story.id, "faces", shot.shot_id,
+        _next_version(session, story.id, "FACECROP", "shot", shot.shot_id), "crop.png",
+    )
+    LipSyncAdapter().crop_face(comp_local, crop_png, bbox)
+    _persist_media_asset(
+        session,
+        story_id=story.id,
+        asset_type="FACECROP",
+        ref_id=shot.shot_id,
+        local_path=crop_png,
+        url=_safe_upload(crop_png),
+        model_name=model_name,
+        params={"bbox": bbox, "edited": edited},
+        source_asset_ids=[facebox.id],
+        review_status="CANDIDATE",
+    )
+
+
 def edit_shot_face_box(session: Session, shot_id: int, bbox: list[int]) -> dict:
     """人工修改人脸框：写回 FACEBOX 确认框，并重出 FACECROP 预览（重新挂起待审）。"""
     shot = session.get(Shot, shot_id)
@@ -289,35 +322,42 @@ def edit_shot_face_box(session: Session, shot_id: int, bbox: list[int]) -> dict:
     x1, y1, x2, y2 = [int(round(v)) for v in bbox]
     if x2 <= x1 or y2 <= y1:
         raise NotFound("人脸框坐标非法")
+    box = [x1, y1, x2, y2]
 
-    comp = session.get(Asset, shot.current_asset_id) if shot.current_asset_id else None
-    comp_local = _ensure_local(session, comp) if comp else None
-    if comp_local:
-        crop_png = _media_path(
-            story.id, "faces", shot.shot_id,
-            _next_version(session, story.id, "FACECROP", "shot", shot.shot_id), "crop.png",
-        )
-        LipSyncAdapter().crop_face(comp_local, crop_png, [x1, y1, x2, y2])
-        crop_url = _safe_upload(crop_png)
-        _persist_media_asset(
-            session,
-            story_id=story.id,
-            asset_type="FACECROP",
-            ref_id=shot.shot_id,
-            local_path=crop_png,
-            url=crop_url,
-            model_name="manual",
-            params={"bbox": [x1, y1, x2, y2], "edited": True},
-            source_asset_ids=[facebox.id],
-            review_status="CANDIDATE",
-        )
-
+    _refresh_crop(session, story, shot, facebox, box, "manual", True)
     params = dict(facebox.model_params or {})
-    params.update({"bbox": [x1, y1, x2, y2], "edited": True})
+    params.update({"bbox": box, "edited": True})
     facebox.model_params = params
     facebox.review_status = "CANDIDATE"
     session.commit()
-    return {"shot_id": shot.shot_id, "status": WAITING_REVIEW, "bbox": [x1, y1, x2, y2]}
+    return {"shot_id": shot.shot_id, "status": WAITING_REVIEW, "bbox": box}
+
+
+def select_shot_face(session: Session, shot_id: int, index: int) -> dict:
+    """从检测候选脸中重选一张：切 selected 索引，按该脸框重出裁脸预览（重新挂起待审）。"""
+    shot = session.get(Shot, shot_id)
+    if shot is None:
+        raise NotFound(f"镜头不存在: {shot_id}")
+    story = session.get(Story, shot.story_id)
+    if story is None:
+        raise NotFound(f"故事不存在: {shot.story_id}")
+
+    facebox = _latest_asset(session, story.id, "FACEBOX", "shot", shot.shot_id)
+    if facebox is None:
+        return {"shot_id": shot.shot_id, "status": GATE_BLOCKED, "reason": "no_facebox"}
+
+    params = dict(facebox.model_params or {})
+    faces = params.get("faces") or []
+    if not isinstance(index, int) or not (0 <= index < len(faces)):
+        raise NotFound(f"候选脸索引非法: {index}")
+    box = [int(v) for v in faces[index]["bbox"]]
+
+    _refresh_crop(session, story, shot, facebox, box, "yunet", False)
+    params.update({"selected": index, "bbox": box, "edited": False})
+    facebox.model_params = params
+    facebox.review_status = "CANDIDATE"
+    session.commit()
+    return {"shot_id": shot.shot_id, "status": WAITING_REVIEW, "selected": index, "bbox": box}
 
 
 # ---------- 阶段 ③：唇同步（人工触发） ----------

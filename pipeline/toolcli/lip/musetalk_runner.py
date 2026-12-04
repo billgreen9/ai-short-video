@@ -39,6 +39,10 @@ log = logging.getLogger("mt-runner")
 
 _PIPE = None          # 模型权重只加载一次，所有任务共用
 _BACKEND = None       # DWPose 后端（detect 命令复用，不加载 3GB 唇同步权重）
+_YN = None            # YuNet 人脸检测器（多人脸候选框）
+_YUNET_PATH = os.environ.get(
+    "YUNET_MODEL", str(Path.home() / "tools/yunet/face_detection_yunet_2023mar.onnx")
+)
 _SR = 16000
 
 
@@ -52,11 +56,30 @@ def _get_backend():
     return _BACKEND
 
 
-def detect(image, overlay=None, crop=None):
-    """在静态融合图上跑一次人脸关键点检测，返回紧人脸框；可选写出框线叠加图与裁脸预览。
+def _get_yunet(w: int, h: int):
+    """懒加载 YuNet 多人脸检测器；权重缺失返回 None（退回 DWPose 单脸）。"""
+    global _YN
+    import cv2
 
-    供人工卡点环节：先把检测框 / 裁脸结果交人工确认（或人工改框），再进唇同步。
-    只加载 DWPose，不构建 MuseTalk pipe。
+    if not Path(_YUNET_PATH).exists():
+        return None
+    if _YN is None:
+        _YN = cv2.FaceDetectorYN_create(_YUNET_PATH, "", (320, 320), 0.6, 0.3, 5000)
+    _YN.setInputSize((w, h))
+    return _YN
+
+
+def _pad_box(x1, y1, x2, y2, w, h, pad=0.08):
+    bw, bh = x2 - x1, y2 - y1
+    px, py = int(bw * pad), int(bh * pad)
+    return [max(0, x1 - px), max(0, y1 - py), min(w, x2 + px), min(h, y2 + py)]
+
+
+def detect(image, overlay=None, crop=None):
+    """静态图人脸检测：YuNet 出多人脸候选框，DWPose 标定主说话脸；返回候选列表 + 选中框。
+
+    供人工卡点环节：页面列出各候选脸供人工重选，或人工改框，再进唇同步。
+    只加载 DWPose / YuNet，不构建 MuseTalk pipe。
     """
     import cv2
     from musetalk_mlx.face.dwpose import derive_face_bbox
@@ -67,31 +90,76 @@ def detect(image, overlay=None, crop=None):
         return {"ok": False, "error": f"读不到图像: {image}"}
     h, w = img.shape[:2]
 
+    faces: list[dict] = []
+
+    # ① YuNet 多人脸候选（过滤过小误检）
+    yn = _get_yunet(w, h)
+    if yn is not None:
+        _, raw = yn.detect(img)
+        if raw is not None:
+            for f in raw:
+                x, y, ww, hh = [int(v) for v in f[:4]]
+                # 该 YuNet 构建最后一列才是置信度（0..1），第 5 列不是分数。
+                score = float(f[14]) if len(f) >= 15 else float(f[4])
+                if ww < 40 or hh < 40:
+                    continue
+                faces.append({
+                    "bbox": _pad_box(x, y, x + ww, y + hh, w, h),
+                    "score": round(score, 3),
+                    "primary": False,
+                })
+
+    # ② DWPose 关键点标定主脸
     tracker = LandmarkTracker(pose_backend=_get_backend())
     lm = tracker.update(img)
-    faces: list[dict] = []
-    bbox: list[int] | None = None
+    primary_bbox: list[int] | None = None
     if lm is not None:
         b = derive_face_bbox(lm)
         if b is not None:
-            bbox = [int(v) for v in b]
-            faces.append({"bbox": bbox})
+            primary_bbox = [int(v) for v in b]
+
+    selected = 0
+    if primary_bbox:
+        cx = (primary_bbox[0] + primary_bbox[2]) / 2
+        cy = (primary_bbox[1] + primary_bbox[3]) / 2
+        best, bestd = -1, 1e18
+        for i, fc in enumerate(faces):
+            bx = fc["bbox"]
+            mx, my = (bx[0] + bx[2]) / 2, (bx[1] + bx[3]) / 2
+            d = ((mx - cx) ** 2 + (my - cy) ** 2) ** 0.5
+            if d < bestd:
+                best, bestd = i, d
+        radius = 0.5 * max(primary_bbox[2] - primary_bbox[0], primary_bbox[3] - primary_bbox[1])
+        if best >= 0 and bestd < radius:
+            faces[best]["primary"] = True
+            selected = best
+        else:
+            faces.append({"bbox": primary_bbox, "score": None, "primary": True})
+            selected = len(faces) - 1
+    elif faces:
+        selected = 0
+
+    bbox = faces[selected]["bbox"] if faces else None
 
     out = img.copy()
-    if bbox:
-        x1, y1, x2, y2 = bbox
-        cv2.rectangle(out, (x1, y1), (x2, y2), (0, 255, 0), 2)
+    for i, fc in enumerate(faces):
+        x1, y1, x2, y2 = fc["bbox"]
+        color = (0, 255, 0) if i == selected else (255, 128, 0)
+        cv2.rectangle(out, (x1, y1), (x2, y2), color, 2 if i == selected else 1)
+        cv2.putText(out, str(i), (x1, max(12, y1 - 4)),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1)
+    if lm is not None and primary_bbox:
         for px, py in lm[:, :2]:
             cv2.circle(out, (int(px), int(py)), 1, (255, 128, 0), -1)
-        if crop:
-            x0, y0 = max(0, x1), max(0, y1)
-            x1c, y1c = min(w, x2), min(h, y2)
-            cv2.imwrite(str(crop), img[y0:y1c, x0:x1c])
+
+    if crop and bbox:
+        x1, y1, x2, y2 = bbox
+        cv2.imwrite(str(crop), img[y1:y2, x1:x2])
     if overlay:
         cv2.imwrite(str(overlay), out)
 
     return {"ok": True, "width": w, "height": h, "faces": faces,
-            "bbox": bbox, "loaded": _PIPE is not None}
+            "selected": selected, "bbox": bbox, "loaded": _PIPE is not None}
 
 
 def crop_face(image, crop, bbox):

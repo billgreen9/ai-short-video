@@ -46,6 +46,8 @@
     .bbox-row { display: flex; gap: 4px; margin-top: 6px; flex-wrap: wrap; align-items: center; }
     .bbox-row input { width: 54px; background: #14161a; border: 1px solid var(--line); color: var(--text);
       border-radius: 6px; padding: 6px; font-size: 12px; }
+    .face-list { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+    button.ghost.sel { background: #1f5c3a; border-color: #2e8b57; }
   </style>
 </head>
 <body>
@@ -151,6 +153,17 @@
       </div>`;
     }
 
+    function faceCandidates(s) {
+      const faces = s.facebox_faces || [];
+      if (faces.length < 2) return '';
+      const items = faces.map((f, i) => {
+        const sel = i === s.facebox_selected;
+        const tag = f.primary ? '·主' : '';
+        return `<button class="ghost ${sel ? 'sel' : ''}" onclick="selectFace(${s.id}, ${i}, this)">脸 ${i}${tag}${sel ? ' ✓' : ''}</button>`;
+      }).join('');
+      return `<div class="face-list">${items}</div>`;
+    }
+
     function shotCard(s) {
       const asset = s.current_asset;
       const img = asset && asset.url
@@ -178,7 +191,7 @@
           ${review}${issues}
           ${audio}
           ${stageBlock('① 抠图', s.matte_asset)}
-          ${stageBlock('② 人脸框', s.facebox_asset, faceboxEditor(s))}
+          ${stageBlock('② 人脸框', s.facebox_asset, faceboxEditor(s) + faceCandidates(s))}
           ${stageBlock('③ 裁脸', s.facecrop_asset)}
           ${talk}
           ${clip}
@@ -319,6 +332,20 @@
         await selectTask(state.current);
       } catch (e) {
         alert('改框失败: ' + e.message);
+        btn.disabled = false;
+      }
+    }
+
+    async function selectFace(shotId, index, btn) {
+      btn.disabled = true;
+      try {
+        await fetch(`/api/pipeline/shots/${shotId}/facebox/select`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ index }),
+        });
+        await selectTask(state.current);
+      } catch (e) {
+        alert('选脸失败: ' + e.message);
         btn.disabled = false;
       }
     }
