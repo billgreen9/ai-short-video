@@ -71,6 +71,16 @@ def generate_scene_assets_activity(story_id: int) -> dict[str, Any]:
         session.close()
 
 
+@activity.defn(name="generate_composition_assets")
+def generate_composition_assets_activity(story_id: int) -> dict[str, Any]:
+    session = _session()
+    try:
+        summary = asset_service.generate_composition_assets(session, story_id)
+        return {"story_id": story_id, "compositions": summary}
+    finally:
+        session.close()
+
+
 @activity.defn(name="mark_story_failed")
 def mark_story_failed_activity(story_id: int, reason: str) -> None:
     session = _session()

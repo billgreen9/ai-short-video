@@ -51,11 +51,19 @@ class ProductionWorkflow:
             retry_policy=ACTIVITY_RETRY,
         )
 
+        composition_result = await workflow.execute_activity(
+            "generate_composition_assets",
+            story_id,
+            start_to_close_timeout=timedelta(minutes=20),
+            retry_policy=ACTIVITY_RETRY,
+        )
+
         return {
             "story_id": story_id,
-            "status": "assets_ready",
+            "status": "composition_ready",
             "expand": expand_result,
             "split": split_result,
             "characters": character_result,
             "scenes": scene_result,
+            "compositions": composition_result,
         }

@@ -52,10 +52,10 @@ cd pipeline
 
 健康检查：`GET http://127.0.0.1:8012/health`
 
-## 当前阶段（Phase 2）
+## 当前阶段（Phase 3）
 
-- 建 `pl_*` 表；提交故事后经 Temporal `ProductionWorkflow` 完成「扩写剧本 → 拆分镜/角色/场景 → 角色标准图 / 场景背景图生成 → 审核闭环」。
-- 生图：FLUX / qwen-image（`IMAGE_PROVIDER` 切换），懒启动 + image 组互斥；资产落 `pl_asset` 并上传 asset-store，旧版本与审核记录留档。
+- 建 `pl_*` 表；提交故事后经 Temporal `ProductionWorkflow` 完成「扩写剧本 → 拆分镜/角色/场景 → 角色标准图 / 场景背景图 → 镜头人物场景融合图」，每步走审核闭环。
+- 生图：FLUX / qwen-image（`IMAGE_PROVIDER` 切换），懒启动 + image 组互斥；融合图以角色标准图 + 场景底图为参考（≤4 张），资产落 `pl_asset` 并上传 asset-store，旧版本与审核记录留档。
 - 审核：qwen-vl 看图（`REVIEW_ENABLED=false` 可跳过，候选图自动通过）；不通过按意见重生成，达 `REVIEW_MAX_RETRIES` 上限置 `REVIEW_FAILED`。
-- 开发页：`http://127.0.0.1:8012/dev/`，浏览角色 / 场景资产图与审核状态，支持单张手动重生成（MVP 直接替换当前指向）。
-- 融合图、TTS、抠图、唇同步、合成在后续 Phase 接入。
+- 开发页：`http://127.0.0.1:8012/dev/`，浏览角色 / 场景 / 镜头融合图与审核状态，支持单张手动重生成（MVP 直接替换当前指向）。
+- TTS、抠图、唇同步、合成在后续 Phase 接入。

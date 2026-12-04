@@ -112,6 +112,25 @@
       </div>`;
     }
 
+    function shotCard(s) {
+      const asset = s.current_asset;
+      const img = asset && asset.url
+        ? `<img src="${asset.url}" alt="composition" onerror="this.style.opacity=.2"/>` : '';
+      const review = asset && asset.review ? `<div class="meta">审核：${asset.review.reviewer_model} · 评分 ${asset.review.score} · ${asset.review.passed ? '通过' : '未通过'}</div>` : '';
+      const issues = asset && asset.review && asset.review.issues && asset.review.issues.length
+        ? `<ul class="issues">${asset.review.issues.map(i => `<li>${i.type}: ${i.description}</li>`).join('')}</ul>` : '';
+      return `<div class="card">
+        ${img || '<div class="meta" style="padding:20px">暂无融合图</div>'}
+        <div class="body">
+          <div class="name">#${s.sequence} ${s.shot_type} ${statusBadge(s.status)}</div>
+          <div class="meta">${s.dialogue || s.action || s.speaker_id || ''}</div>
+          ${review}${issues}
+          ${versionsBlock(s.versions)}
+          <button onclick="regenerate('shot', ${s.id}, this)">重新生成融合图</button>
+        </div>
+      </div>`;
+    }
+
     async function loadTasks() {
       const data = await api('/api/pipeline/tasks');
       state.tasks = data.tasks;
@@ -132,9 +151,7 @@
       document.getElementById('detail').innerHTML = `
         <section><h2>角色标准图（${ov.characters.length}）</h2><div class="grid">${chars}</div></section>
         <section><h2>场景背景图（${ov.scenes.length}）</h2><div class="grid">${scenes}</div></section>
-        <section><h2>镜头（${ov.shots.length}，融合图 / 口型在后续阶段）</h2>
-          <div class="meta">${ov.shots.map(s => `#${s.sequence} ${s.shot_type} ${s.dialogue || s.speaker_id || ''}`).join('<br/>')}</div>
-        </section>`;
+        <section><h2>镜头融合图（${ov.shots.length}）</h2><div class="grid">${ov.shots.map(shotCard).join('') || '<p class="empty">暂无镜头</p>'}</div></section>`;
     }
 
     async function regenerate(kind, id, btn) {
@@ -143,7 +160,9 @@
       try {
         const path = kind === 'character'
           ? `/api/pipeline/characters/${id}/regenerate`
-          : `/api/pipeline/scenes/${id}/regenerate`;
+          : kind === 'scene'
+            ? `/api/pipeline/scenes/${id}/regenerate`
+            : `/api/pipeline/shots/${id}/regenerate`;
         await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ note: null }) });
         await selectTask(state.current);
       } catch (e) {

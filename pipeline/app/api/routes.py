@@ -93,6 +93,26 @@ def _scene_dto(session: Session, s: Scene) -> dict[str, Any]:
     }
 
 
+def _shot_dto(session: Session, s: Shot) -> dict[str, Any]:
+    return {
+        "id": s.id,
+        "shot_id": s.shot_id,
+        "sequence": s.sequence,
+        "shot_type": s.shot_type,
+        "scene_id": s.scene_id,
+        "speaker_id": s.speaker_id,
+        "dialogue": s.dialogue,
+        "action": s.action,
+        "expression": s.expression,
+        "emotion": s.emotion,
+        "status": s.status,
+        "current_asset": _asset_dto(session, _current_asset(session, s.current_asset_id)),
+        "versions": _versions_dto(session, s.story_id, "COMPOSITION", "shot", s.shot_id),
+        "needs_lipsync": s.needs_lipsync,
+        "duration_sec": s.duration_sec,
+    }
+
+
 # ---------- 故事 / 任务 ----------
 
 @router.post("/stories", response_model=StoryDTO)
@@ -147,26 +167,11 @@ def story_overview(story_id: int, session: Session = Depends(get_session)) -> di
     if story is None:
         raise HTTPException(status_code=404, detail="故事不存在")
 
-    def _shot(s: Shot) -> dict[str, Any]:
-        return {
-            "id": s.id,
-            "shot_id": s.shot_id,
-            "sequence": s.sequence,
-            "shot_type": s.shot_type,
-            "scene_id": s.scene_id,
-            "speaker_id": s.speaker_id,
-            "dialogue": s.dialogue,
-            "status": s.status,
-            "current_asset_id": s.current_asset_id,
-            "needs_lipsync": s.needs_lipsync,
-            "duration_sec": s.duration_sec,
-        }
-
     return {
         "story": StoryDTO.model_validate(story).model_dump(),
         "characters": [_char_dto(session, c) for c in story.characters],
         "scenes": [_scene_dto(session, s) for s in story.scenes],
-        "shots": [_shot(s) for s in sorted(story.shots, key=lambda x: x.sequence)],
+        "shots": [_shot_dto(session, s) for s in sorted(story.shots, key=lambda x: x.sequence)],
     }
 
 
@@ -188,6 +193,15 @@ def list_scenes(story_id: int, session: Session = Depends(get_session)) -> dict[
     return {"scenes": [_scene_dto(session, s) for s in story.scenes]}
 
 
+@router.get("/stories/{story_id}/shots")
+def list_shots(story_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
+    story = session.get(Story, story_id)
+    if story is None:
+        raise HTTPException(status_code=404, detail="故事不存在")
+    shots = sorted(story.shots, key=lambda x: x.sequence)
+    return {"shots": [_shot_dto(session, s) for s in shots]}
+
+
 @router.post("/characters/{character_id}/regenerate")
 def regenerate_character(
     character_id: int, req: RegenerateRequest, session: Session = Depends(get_session)
@@ -204,3 +218,12 @@ def regenerate_scene(
     outcome = asset_service.regenerate_scene(session, scene_id, req.note)
     scene = session.get(Scene, scene_id)
     return {"status": outcome.status, "attempts": outcome.attempts, "scene": _scene_dto(session, scene)}
+
+
+@router.post("/shots/{shot_id}/regenerate")
+def regenerate_shot(
+    shot_id: int, req: RegenerateRequest, session: Session = Depends(get_session)
+) -> dict[str, Any]:
+    outcome = asset_service.regenerate_shot(session, shot_id, req.note)
+    shot = session.get(Shot, shot_id)
+    return {"status": outcome.status, "attempts": outcome.attempts, "shot": _shot_dto(session, shot)}

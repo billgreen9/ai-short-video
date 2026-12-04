@@ -15,6 +15,7 @@ from ..config import settings
 from .activities import (
     expand_story_activity,
     generate_character_assets_activity,
+    generate_composition_assets_activity,
     generate_scene_assets_activity,
     mark_story_failed_activity,
     split_script_activity,
@@ -43,6 +44,7 @@ async def main() -> None:
                 split_script_activity,
                 generate_character_assets_activity,
                 generate_scene_assets_activity,
+                generate_composition_assets_activity,
                 mark_story_failed_activity,
             ],
             activity_executor=activity_executor,

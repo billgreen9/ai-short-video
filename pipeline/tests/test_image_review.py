@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 from app.adapters.review import ReviewAdapter
 from app.config import settings
-from app.prompts.image import build_character_prompt, build_scene_prompt
+from app.prompts.image import build_character_prompt, build_composition_prompt, build_scene_prompt
 
 
 def test_review_skipped_when_disabled(monkeypatch):
@@ -50,3 +50,14 @@ def test_scene_prompt_no_people():
     prompt = build_scene_prompt(scene)
     assert "水果摊" in prompt
     assert "No people" in prompt
+
+
+def test_composition_prompt():
+    shot = SimpleNamespace(
+        visual_description="顾客站在摊前", background_description="街边", composition="中景",
+        action="问话", expression="疑惑", emotion="轻松", dialogue="",
+    )
+    prompt = build_composition_prompt(shot, "街边水果摊", ["顾客", "老板"])
+    assert "顾客" in prompt and "老板" in prompt
+    assert "街边水果摊" in prompt
+    assert "reference portraits" in prompt

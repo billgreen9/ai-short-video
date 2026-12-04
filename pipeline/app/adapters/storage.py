@@ -61,3 +61,20 @@ def upload_file(path: str, prefix: str | None = None) -> UploadedAsset:
         size=payload.get("size"),
         content_type=payload.get("content_type") or content_type,
     )
+
+
+def download_url(url: str, dest_path: str) -> str:
+    """把远端 / 本地可访问图片下载到 dest_path，返回本地路径。"""
+    os.makedirs(os.path.dirname(dest_path), exist_ok=True)
+    if url.startswith("/media/"):
+        local = settings.media_root / url.removeprefix("/media/")
+        if local.exists():
+            return str(local)
+    try:
+        resp = requests.get(url, timeout=settings.asset_timeout)
+        resp.raise_for_status()
+        with open(dest_path, "wb") as fh:
+            fh.write(resp.content)
+    except requests.RequestException as exc:
+        raise ModelError(f"素材下载失败: {exc}") from exc
+    return dest_path

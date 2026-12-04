@@ -73,6 +73,7 @@ class Settings:
     image_start_wait: int = 120
     char_size: str = "768x1024"
     scene_size: str = "1024x768"
+    comp_size: str = "1024x768"
 
     # ---- 审核 ----
     review_enabled: bool = True           # false 时跳过 VL 审核，候选图自动通过

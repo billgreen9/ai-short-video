@@ -69,6 +69,28 @@ def build_scene_prompt(scene: Any, repair_notes: list[str] | None = None) -> str
     return prompt
 
 
+def build_composition_prompt(shot: Any, scene_name: str, char_names: list[str], repair_notes: list[str] | None = None) -> str:
+    """人物 + 场景融合图 Prompt：多参考图合成，保持角色身份与场景光照一致。"""
+    desc = _clean(
+        getattr(shot, "visual_description", ""),
+        getattr(shot, "background_description", ""),
+        getattr(shot, "composition", ""),
+        getattr(shot, "action", ""),
+        getattr(shot, "expression", ""),
+        getattr(shot, "emotion", ""),
+    )
+    chars = "、".join(char_names) if char_names else "the character"
+    prompt = (
+        f"Cinematic realistic composite shot. Place {chars} into the scene: {scene_name}. "
+        f"Composition and action: {desc}. "
+        "Keep each character's identity, face, hairstyle and outfit consistent with the reference portraits; "
+        "match the scene lighting, perspective, shadows and occlusion; natural body proportions, realistic live-action photo."
+    )
+    if repair_notes:
+        prompt += " Revision: " + "; ".join(repair_notes)
+    return prompt
+
+
 # ---------- 审核 ----------
 
 REVIEW_SYSTEM = """你是图像质检审核员。按给定资产类型检查图片，只输出指定 JSON，不要多余解释。
