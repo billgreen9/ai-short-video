@@ -30,6 +30,15 @@ class RegenerateRequest(BaseModel):
     note: str | None = None
 
 
+class ReviewRequest(BaseModel):
+    passed: bool
+    note: str | None = None
+
+
+class FaceBoxRequest(BaseModel):
+    bbox: list[int]
+
+
 # ---------- 资产序列化 ----------
 
 def _review_dto(session: Session, asset: Asset) -> dict[str, Any] | None:
@@ -106,9 +115,12 @@ def _shot_dto(session: Session, s: Shot) -> dict[str, Any]:
     audio_versions = asset_service.list_versions(session, s.story_id, "AUDIO", "shot", s.shot_id)
     audio_asset = audio_versions[-1] if audio_versions else None
     matte_asset = _latest_version(session, s.story_id, "MATTE", s.shot_id)
+    facebox_asset = _latest_version(session, s.story_id, "FACEBOX", s.shot_id)
+    facecrop_asset = _latest_version(session, s.story_id, "FACECROP", s.shot_id)
     talk_asset = _latest_version(session, s.story_id, "TALKING", s.shot_id)
     clip_asset = _latest_version(session, s.story_id, "CLIP", s.shot_id)
     talk_params = (talk_asset.model_params or {}) if talk_asset else {}
+    facebox_params = (facebox_asset.model_params or {}) if facebox_asset else {}
     return {
         "id": s.id,
         "shot_id": s.shot_id,
@@ -131,10 +143,14 @@ def _shot_dto(session: Session, s: Shot) -> dict[str, Any]:
         "needs_lipsync": s.needs_lipsync,
         "audio_asset": _asset_dto(session, audio_asset),
         "matte_asset": _asset_dto(session, matte_asset),
+        "facebox_asset": _asset_dto(session, facebox_asset),
+        "facecrop_asset": _asset_dto(session, facecrop_asset),
         "talk_asset": _asset_dto(session, talk_asset),
         "clip_asset": _asset_dto(session, clip_asset),
         "talk_fallback": bool(talk_params.get("fallback")),
         "talk_bbox": talk_params.get("bbox"),
+        "facebox_bbox": facebox_params.get("bbox"),
+        "facebox_edited": bool(facebox_params.get("edited")),
     }
 
 
@@ -320,6 +336,47 @@ def regenerate_shot_lipsync(shot_id: int, session: Session = Depends(get_session
     outcome = lip_service.regenerate_shot_lipsync(session, shot_id)
     shot = session.get(Shot, shot_id)
     return {"outcome": outcome, "shot": _shot_dto(session, shot)}
+
+
+# ---------- 人工卡点：抠图 / 人脸框 / 裁脸 / 人工触发生成 ----------
+
+@router.post("/shots/{shot_id}/matting/run")
+def run_shot_matting(shot_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
+    outcome = lip_service.run_shot_matting(session, shot_id)
+    shot = session.get(Shot, shot_id)
+    return {"outcome": outcome, "shot": _shot_dto(session, shot)}
+
+
+@router.post("/shots/{shot_id}/faces/detect")
+def run_shot_face_detect(shot_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
+    outcome = lip_service.run_shot_face_detect(session, shot_id)
+    shot = session.get(Shot, shot_id)
+    return {"outcome": outcome, "shot": _shot_dto(session, shot)}
+
+
+@router.put("/shots/{shot_id}/facebox")
+def edit_shot_face_box(
+    shot_id: int, req: FaceBoxRequest, session: Session = Depends(get_session)
+) -> dict[str, Any]:
+    outcome = lip_service.edit_shot_face_box(session, shot_id, req.bbox)
+    shot = session.get(Shot, shot_id)
+    return {"outcome": outcome, "shot": _shot_dto(session, shot)}
+
+
+@router.post("/shots/{shot_id}/lipsync/run")
+def run_shot_lipsync(shot_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
+    outcome = lip_service.run_shot_lipsync(session, shot_id)
+    shot = session.get(Shot, shot_id)
+    return {"outcome": outcome, "shot": _shot_dto(session, shot)}
+
+
+@router.post("/assets/{asset_id}/review")
+def review_asset(
+    asset_id: int, req: ReviewRequest, session: Session = Depends(get_session)
+) -> dict[str, Any]:
+    asset = asset_service.apply_human_review(session, asset_id, req.passed, req.note)
+    session.commit()
+    return {"asset_id": asset.id, "review_status": asset.review_status}
 
 
 @router.post("/stories/{story_id}/render")

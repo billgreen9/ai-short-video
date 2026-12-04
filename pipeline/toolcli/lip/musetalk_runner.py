@@ -38,7 +38,78 @@ logging.basicConfig(stream=sys.stderr, level=logging.INFO,
 log = logging.getLogger("mt-runner")
 
 _PIPE = None          # 模型权重只加载一次，所有任务共用
+_BACKEND = None       # DWPose 后端（detect 命令复用，不加载 3GB 唇同步权重）
 _SR = 16000
+
+
+def _get_backend():
+    """懒加载 DWPose 后端（detect 专用，不触碰 3GB 唇同步 pipe）。"""
+    global _BACKEND
+    if _BACKEND is None:
+        from musetalk_mlx.face.dwpose import load_dwpose_backend
+
+        _BACKEND = load_dwpose_backend()
+    return _BACKEND
+
+
+def detect(image, overlay=None, crop=None):
+    """在静态融合图上跑一次人脸关键点检测，返回紧人脸框；可选写出框线叠加图与裁脸预览。
+
+    供人工卡点环节：先把检测框 / 裁脸结果交人工确认（或人工改框），再进唇同步。
+    只加载 DWPose，不构建 MuseTalk pipe。
+    """
+    import cv2
+    from musetalk_mlx.face.dwpose import derive_face_bbox
+    from musetalk_mlx.face.landmarks import LandmarkTracker
+
+    img = cv2.imread(str(image))
+    if img is None:
+        return {"ok": False, "error": f"读不到图像: {image}"}
+    h, w = img.shape[:2]
+
+    tracker = LandmarkTracker(pose_backend=_get_backend())
+    lm = tracker.update(img)
+    faces: list[dict] = []
+    bbox: list[int] | None = None
+    if lm is not None:
+        b = derive_face_bbox(lm)
+        if b is not None:
+            bbox = [int(v) for v in b]
+            faces.append({"bbox": bbox})
+
+    out = img.copy()
+    if bbox:
+        x1, y1, x2, y2 = bbox
+        cv2.rectangle(out, (x1, y1), (x2, y2), (0, 255, 0), 2)
+        for px, py in lm[:, :2]:
+            cv2.circle(out, (int(px), int(py)), 1, (255, 128, 0), -1)
+        if crop:
+            x0, y0 = max(0, x1), max(0, y1)
+            x1c, y1c = min(w, x2), min(h, y2)
+            cv2.imwrite(str(crop), img[y0:y1c, x0:x1c])
+    if overlay:
+        cv2.imwrite(str(overlay), out)
+
+    return {"ok": True, "width": w, "height": h, "faces": faces,
+            "bbox": bbox, "loaded": _PIPE is not None}
+
+
+def crop_face(image, crop, bbox):
+    """按人工确认框从源图裁出脸/头肩预览图（在 conda 环境内用 cv2 完成）。"""
+    import cv2
+
+    img = cv2.imread(str(image))
+    if img is None:
+        return {"ok": False, "error": f"读不到图像: {image}"}
+    h, w = img.shape[:2]
+    x1, y1, x2, y2 = [int(round(v)) for v in bbox]
+    x1, y1 = max(0, x1), max(0, y1)
+    x2, y2 = min(w, x2), min(h, y2)
+    if x2 <= x1 or y2 <= y1:
+        return {"ok": False, "error": "裁切框为空"}
+    Path(crop).parent.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(crop), img[y1:y2, x1:x2])
+    return {"ok": True, "crop": str(crop), "bbox": [x1, y1, x2, y2]}
 
 
 def _install_pipe_cache():
@@ -265,6 +336,22 @@ def serve_resident(mlx_dir):
             break
         if cmd == "status":
             print(json.dumps({"ok": True, "loaded": _PIPE is not None}), flush=True)
+            continue
+        if cmd == "detect":
+            try:
+                result = detect(req.get("image"), req.get("overlay"), req.get("crop"))
+            except Exception as e:  # noqa: BLE001
+                log.exception("人脸检测异常")
+                result = {"ok": False, "error": f"检测异常: {e}"}
+            print(json.dumps(result, ensure_ascii=False), flush=True)
+            continue
+        if cmd == "crop":
+            try:
+                result = crop_face(req.get("image"), req.get("crop"), req.get("bbox"))
+            except Exception as e:  # noqa: BLE001
+                log.exception("裁脸异常")
+                result = {"ok": False, "error": f"裁脸异常: {e}"}
+            print(json.dumps(result, ensure_ascii=False), flush=True)
             continue
         try:
             out = render(req["video"], req["audio"], req["out"],

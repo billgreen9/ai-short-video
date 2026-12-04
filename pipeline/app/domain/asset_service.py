@@ -497,6 +497,34 @@ def list_versions(
     )
 
 
+def apply_human_review(
+    session: Session,
+    asset_id: int,
+    passed: bool,
+    note: str | None = None,
+) -> Asset:
+    """人工审核结论：通过置 APPROVED，驳回置 REJECTED，并留一条 human 审核记录。"""
+    asset = session.get(Asset, asset_id)
+    if asset is None:
+        raise NotFound(f"资产不存在: {asset_id}")
+    note = (note or "").strip() or None
+    asset.review_status = "APPROVED" if passed else "REJECTED"
+    session.add(
+        Review(
+            asset_id=asset.id,
+            version=asset.version,
+            passed=passed,
+            score=None,
+            issues=[{"type": "HUMAN", "description": note}] if note else [],
+            repair_suggestion=[note] if note else [],
+            reviewer_model="human",
+            raw_response={"source": "manual"},
+        )
+    )
+    session.flush()
+    return asset
+
+
 def latest_review(session: Session, asset_id: int) -> Review | None:
     return (
         session.query(Review)

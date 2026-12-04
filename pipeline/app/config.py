@@ -121,6 +121,10 @@ class Settings:
     # 是否把 rembg 人物包围盒当作 MuseTalk 固定人脸裁切框；默认关闭，
     # 交 DWPose 关键点逐帧检测紧人脸框（rembg 盒是整个人物级，不是人脸级）。
     lipsync_use_person_bbox: bool = False
+    # 严格人工卡点：抠图 → 人脸框 → 裁脸 → 口型视频，每步产物先挂起待人工
+    # 通过才解锁下一步；口型视频必须人工点“生成”才跑。false 时退回旧的自动
+    # 一口气跑完链路（中间产物自动通过），便于本地快速联调。
+    human_review_gates: bool = True
 
     # ---- Phase 7 最终渲染 ----
     render_width: int = 640
@@ -200,6 +204,7 @@ def load_settings() -> Settings:
         default_voice_neutral=_env("DEFAULT_VOICE_NEUTRAL", Settings.default_voice_neutral),
         lip_sync_enabled=_env_bool("LIP_SYNC_ENABLED", Settings.lip_sync_enabled),
         lipsync_use_person_bbox=_env_bool("LIPSYNC_USE_PERSON_BBOX", Settings.lipsync_use_person_bbox),
+        human_review_gates=_env_bool("HUMAN_REVIEW_GATES", Settings.human_review_gates),
         base_video_fps=_env_int("BASE_VIDEO_FPS", Settings.base_video_fps),
         matting_timeout=_env_int("MATTING_TIMEOUT", Settings.matting_timeout),
         lipsync_timeout=_env_int("LIPSYNC_TIMEOUT", Settings.lipsync_timeout),

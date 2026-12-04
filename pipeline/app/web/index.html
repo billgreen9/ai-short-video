@@ -39,6 +39,13 @@
     button:disabled { opacity: .5; cursor: not-allowed; }
     .empty { color: var(--muted); font-size: 13px; }
     .prompt { font-size: 12px; color: var(--muted); margin-top: 6px; word-break: break-word; }
+    .stage { margin-top: 10px; border-top: 1px dashed var(--line); padding-top: 8px; }
+    .stage-img { width: 100%; height: 120px; object-fit: cover; border-radius: 6px; background: #000; }
+    .row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+    button.ghost { background: #2c3038; }
+    .bbox-row { display: flex; gap: 4px; margin-top: 6px; flex-wrap: wrap; align-items: center; }
+    .bbox-row input { width: 54px; background: #14161a; border: 1px solid var(--line); color: var(--text);
+      border-radius: 6px; padding: 6px; font-size: 12px; }
   </style>
 </head>
 <body>
@@ -112,6 +119,38 @@
       </div>`;
     }
 
+    function canReview(a) {
+      return a && ['CANDIDATE', 'REJECTED', 'REVIEW_FAILED'].includes(a.review_status);
+    }
+
+    function reviewButtons(a) {
+      if (!canReview(a)) return '';
+      return `<div class="row">
+        <button onclick="reviewAsset(${a.id}, true, this)">通过</button>
+        <button class="ghost" onclick="reviewAsset(${a.id}, false, this)">驳回</button>
+      </div>`;
+    }
+
+    function stageBlock(label, asset, extra) {
+      if (!asset) return `<div class="stage"><div class="meta">${label}：暂无</div></div>`;
+      return `<div class="stage">
+        <div class="meta">${label} ${statusBadge(asset.review_status)}</div>
+        ${asset.url ? `<img src="${asset.url}" class="stage-img" onerror="this.style.opacity=.2"/>` : ''}
+        ${extra || ''}
+        ${reviewButtons(asset)}
+      </div>`;
+    }
+
+    function faceboxEditor(s) {
+      const b = s.facebox_bbox || ['', '', '', ''];
+      const ph = ['x1', 'y1', 'x2', 'y2'];
+      const inputs = [0, 1, 2, 3].map(i =>
+        `<input id="bx-${s.id}-${i}" value="${b[i] ?? ''}" placeholder="${ph[i]}">`).join('');
+      return `<div class="bbox-row">${inputs}
+        <button class="ghost" onclick="applyFaceBox(${s.id}, this)">应用框</button>
+      </div>`;
+    }
+
     function shotCard(s) {
       const asset = s.current_asset;
       const img = asset && asset.url
@@ -138,12 +177,21 @@
           <div class="meta">${s.dialogue || s.action || s.speaker_id || ''}</div>
           ${review}${issues}
           ${audio}
+          ${stageBlock('① 抠图', s.matte_asset)}
+          ${stageBlock('② 人脸框', s.facebox_asset, faceboxEditor(s))}
+          ${stageBlock('③ 裁脸', s.facecrop_asset)}
           ${talk}
           ${clip}
           ${versionsBlock(s.versions)}
-          <button onclick="regenerate('shot', ${s.id}, this)">重新生成融合图</button>
-          <button onclick="regenerateAudio(${s.id}, this)">重新配音</button>
-          <button onclick="regenerateLipsync(${s.id}, this)">重新口型</button>
+          <div class="row">
+            <button onclick="regenerate('shot', ${s.id}, this)">重新生成融合图</button>
+            <button onclick="regenerateAudio(${s.id}, this)">重新配音</button>
+          </div>
+          <div class="row">
+            <button class="ghost" onclick="runStage(${s.id}, 'matting', this)">① 抠图</button>
+            <button class="ghost" onclick="runStage(${s.id}, 'faces', this)">② 检测人脸</button>
+            <button onclick="runStage(${s.id}, 'lipsync', this)">③ 生成口型视频</button>
+          </div>
         </div>
       </div>`;
     }
@@ -243,16 +291,49 @@
       }
     }
 
-    async function regenerateLipsync(shotId, btn) {
+    async function reviewAsset(assetId, passed, btn) {
+      if (!confirm(passed ? '确认通过该节点产物？' : '确认驳回该产物？驳回后需重跑对应阶段。')) return;
       btn.disabled = true;
-      btn.textContent = '口型生成中…';
       try {
-        await fetch(`/api/pipeline/shots/${shotId}/lipsync/regenerate`, { method: 'POST' });
+        await fetch(`/api/pipeline/assets/${assetId}/review`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ passed, note: null }),
+        });
         await selectTask(state.current);
       } catch (e) {
-        alert('口型生成失败: ' + e.message);
+        alert('审核失败: ' + e.message);
         btn.disabled = false;
-        btn.textContent = '重新口型';
+      }
+    }
+
+    async function applyFaceBox(shotId, btn) {
+      const vals = [0, 1, 2, 3].map(i => document.getElementById(`bx-${shotId}-${i}`).value.trim());
+      const bbox = vals.map(Number);
+      if (bbox.some(v => Number.isNaN(v))) { alert('人脸框坐标需为数字'); return; }
+      btn.disabled = true;
+      try {
+        await fetch(`/api/pipeline/shots/${shotId}/facebox`, {
+          method: 'PUT', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ bbox }),
+        });
+        await selectTask(state.current);
+      } catch (e) {
+        alert('改框失败: ' + e.message);
+        btn.disabled = false;
+      }
+    }
+
+    async function runStage(shotId, stage, btn) {
+      btn.disabled = true;
+      btn.textContent = '执行中…';
+      const path = { matting: '/matting/run', faces: '/faces/detect', lipsync: '/lipsync/run' }[stage];
+      try {
+        await fetch(`/api/pipeline/shots/${shotId}${path}`, { method: 'POST' });
+        await selectTask(state.current);
+      } catch (e) {
+        alert('执行失败: ' + e.message);
+        btn.disabled = false;
+        btn.textContent = '重试';
       }
     }
 

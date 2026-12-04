@@ -36,31 +36,31 @@ def test_static_video_duration_rejects_nonpositive(tmp_path):
         media.build_static_video("in.png", str(tmp_path / "out.mp4"), -1.0)
 
 
-def test_process_shot_skips_no_dialogue():
+def test_stage_matting_skips_no_dialogue():
     shot = SimpleNamespace(shot_id="sh1", dialogue="  ", status="")
-    outcome = lip_service._process_shot(
+    outcome = lip_service.stage_matting(
         session=None,
         story=SimpleNamespace(id=1),
         shot=shot,
         matting=object(),
-        media=object(),
-        lipsync=object(),
     )
     assert outcome["status"] == "SKIPPED"
     assert outcome["reason"] == "no_dialogue"
 
 
-def test_process_shot_pending_without_composition():
+def test_stage_matting_pending_without_composition():
     shot = SimpleNamespace(
         shot_id="sh1", dialogue="你好", current_asset_id=None, status="",
     )
-    outcome = lip_service._process_shot(
+    outcome = lip_service.stage_matting(
         session=None,
         story=SimpleNamespace(id=1),
         shot=shot,
         matting=object(),
-        media=object(),
-        lipsync=object(),
     )
     assert outcome["status"] == "PENDING"
     assert outcome["reason"] == "no_composition"
+
+
+def test_human_gate_config_default():
+    assert settings.human_review_gates is True

@@ -129,6 +129,51 @@ class LipSyncAdapter:
     def health(self) -> bool:
         return _resident.running
 
+    def detect_faces(
+        self,
+        image_path: str,
+        overlay_path: str,
+        crop_path: str,
+    ) -> dict:
+        """静态图人脸检测：返回 {faces:[{bbox}], bbox, width, height}；写出框线叠加图与裁脸预览。
+
+        供人工卡点环节使用；只加载 DWPose，不构建唇同步 pipe。
+        """
+        if not Path(image_path).exists():
+            raise ModelError(f"待检测图像不存在: {image_path}")
+        Path(overlay_path).parent.mkdir(parents=True, exist_ok=True)
+        Path(crop_path).parent.mkdir(parents=True, exist_ok=True)
+        req = {
+            "cmd": "detect",
+            "image": image_path,
+            "overlay": overlay_path,
+            "crop": crop_path,
+            "mlx_dir": settings.musetalk_weights_dir,
+        }
+        self.runner.acquire_group(ToolGroup.HEAVY)
+        try:
+            data = _resident.call(req, timeout=settings.lipsync_timeout)
+        finally:
+            self.runner.release_group(ToolGroup.HEAVY)
+        if not data.get("ok"):
+            raise ModelError(f"人脸检测失败: {data.get('error') or '未知错误'}")
+        return data
+
+    def crop_face(self, image_path: str, crop_path: str, bbox: list[int]) -> dict:
+        """按人工确认框裁脸预览（在 conda 子进程内完成，主 venv 无 cv2）。"""
+        if not Path(image_path).exists():
+            raise ModelError(f"源图不存在: {image_path}")
+        Path(crop_path).parent.mkdir(parents=True, exist_ok=True)
+        req = {"cmd": "crop", "image": image_path, "crop": crop_path, "bbox": bbox}
+        self.runner.acquire_group(ToolGroup.HEAVY)
+        try:
+            data = _resident.call(req, timeout=settings.lipsync_timeout)
+        finally:
+            self.runner.release_group(ToolGroup.HEAVY)
+        if not data.get("ok"):
+            raise ModelError(f"裁脸失败: {data.get('error') or '未知错误'}")
+        return data
+
     def lipsync(
         self,
         video_path: str,
