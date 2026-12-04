@@ -119,6 +119,19 @@ class Settings:
     # FLP 备用引擎（本期默认不启用，仅口型后备）
     flp_base: str = "http://127.0.0.1:9871"
 
+    # ---- Phase 7 最终渲染 ----
+    render_width: int = 640
+    render_height: int = 480
+    subtitle_enabled: bool = True
+    subtitle_font: str = "/System/Library/Fonts/STHeiti Medium.ttc"
+    subtitle_fontsize: int = 20
+    subtitle_color: str = "white"
+    subtitle_outlinecolor: str = "black@0.8"
+    subtitle_margin_v: int = 28
+    bgm_enabled: bool = False
+    bgm_path: str = ""
+    bgm_volume: float = 0.15
+
     extras: dict = field(default_factory=dict)
 
 
@@ -191,6 +204,13 @@ def load_settings() -> Settings:
         post_roll=_env_float("POST_ROLL", Settings.post_roll),
         flux_home=_env("FLUX_SERVICE_HOME", Settings.flux_home),
         qwen_image_home=_env("IMAGE_SERVICE_HOME", Settings.qwen_image_home),
+        render_width=_env_int("RENDER_WIDTH", Settings.render_width),
+        render_height=_env_int("RENDER_HEIGHT", Settings.render_height),
+        subtitle_enabled=_env_bool("SUBTITLE_ENABLED", Settings.subtitle_enabled),
+        subtitle_font=_env("SUBTITLE_FONT", Settings.subtitle_font),
+        subtitle_fontsize=_env_int("SUBTITLE_FONTSIZE", Settings.subtitle_fontsize),
+        bgm_enabled=_env_bool("BGM_ENABLED", Settings.bgm_enabled),
+        bgm_path=_env("BGM_PATH", Settings.bgm_path),
         log_level=_env("LOG_LEVEL", Settings.log_level),
     )
     settings.media_root.mkdir(parents=True, exist_ok=True)

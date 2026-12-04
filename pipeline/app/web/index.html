@@ -127,6 +127,10 @@
         ? `<video controls src="${s.talk_asset.url}" style="width:100%;margin-top:6px"></video>
            <div class="meta">${s.talk_fallback ? '⚠ 静态降级（唇同步未成功）' : '口型视频'}${s.talk_bbox ? ` · bbox ${s.talk_bbox.join(',')}` : ''}</div>`
         : `<div class="meta">暂无口型视频</div>`;
+      const clip = s.clip_asset && s.clip_asset.url
+        ? `<video controls src="${s.clip_asset.url}" style="width:100%;margin-top:6px"></video>
+           <div class="meta">镜头 CLIP（含字幕/配音/运镜）</div>`
+        : '';
       return `<div class="card">
         ${img || '<div class="meta" style="padding:20px">暂无融合图</div>'}
         <div class="body">
@@ -135,6 +139,7 @@
           ${review}${issues}
           ${audio}
           ${talk}
+          ${clip}
           ${versionsBlock(s.versions)}
           <button onclick="regenerate('shot', ${s.id}, this)">重新生成融合图</button>
           <button onclick="regenerateAudio(${s.id}, this)">重新配音</button>
@@ -166,12 +171,31 @@
       const wfStatus = prog.workflow ? prog.workflow.status : '-';
       const chars = ov.characters.map(charCard).join('') || '<p class="empty">暂无角色</p>';
       const scenes = ov.scenes.map(sceneCard).join('') || '<p class="empty">暂无场景</p>';
+      const finalUrl = ov.final_video_url || (ov.final && ov.final.url) || '';
+      const finalSection = `
+        <section><h2>成片 <button onclick="renderStory(this)">${finalUrl ? '重新导出成片' : '导出成片'}</button></h2>
+        ${finalUrl ? `<video controls src="${finalUrl}" style="width:100%;max-width:640px"></video>` : '<p class="empty">尚未导出成片</p>'}
+        </section>`;
       document.getElementById('detail').innerHTML = `
         <section><h2>进度：${statusBadge(prog.status)} · 阶段 ${stage} · 工作流 ${wfStatus}
           <button onclick="cancelStory(this)" style="margin-left:10px">取消任务</button></h2></section>
+        ${finalSection}
         <section><h2>角色标准图（${ov.characters.length}）</h2><div class="grid">${chars}</div></section>
         <section><h2>场景背景图（${ov.scenes.length}）</h2><div class="grid">${scenes}</div></section>
-        <section><h2>镜头融合图 / 配音 / 口型（${ov.shots.length}） <button onclick="synthesizeAllAudio(this)">合成全部配音</button> <button onclick="generateAllLipsync(this)">生成全部口型</button></h2><div class="grid">${ov.shots.map(shotCard).join('') || '<p class="empty">暂无镜头</p>'}</div></section>`;
+        <section><h2>镜头融合图 / 配音 / 口型 / CLIP（${ov.shots.length}） <button onclick="synthesizeAllAudio(this)">合成全部配音</button> <button onclick="generateAllLipsync(this)">生成全部口型</button></h2><div class="grid">${ov.shots.map(shotCard).join('') || '<p class="empty">暂无镜头</p>'}</div></section>`;
+    }
+
+    async function renderStory(btn) {
+      btn.disabled = true;
+      btn.textContent = '渲染中…';
+      try {
+        await fetch(`/api/pipeline/stories/${state.current}/render`, { method: 'POST' });
+        await selectTask(state.current);
+      } catch (e) {
+        alert('渲染失败: ' + e.message);
+        btn.disabled = false;
+        btn.textContent = '导出成片';
+      }
     }
 
     async function cancelStory(btn) {

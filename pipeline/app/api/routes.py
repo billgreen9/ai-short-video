@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from ..db.base import get_session
 from ..db.models import Asset, Character, Review, Scene, Shot, Story
-from ..domain import asset_service, audio_service, lip_service, story_service
+from ..domain import asset_service, audio_service, lip_service, render_service, story_service
 from ..schemas import CreateStoryRequest, StoryDTO
 from ..workflow.starter import (
     cancel_production_workflow,
@@ -107,6 +107,7 @@ def _shot_dto(session: Session, s: Shot) -> dict[str, Any]:
     audio_asset = audio_versions[-1] if audio_versions else None
     matte_asset = _latest_version(session, s.story_id, "MATTE", s.shot_id)
     talk_asset = _latest_version(session, s.story_id, "TALKING", s.shot_id)
+    clip_asset = _latest_version(session, s.story_id, "CLIP", s.shot_id)
     talk_params = (talk_asset.model_params or {}) if talk_asset else {}
     return {
         "id": s.id,
@@ -131,6 +132,7 @@ def _shot_dto(session: Session, s: Shot) -> dict[str, Any]:
         "audio_asset": _asset_dto(session, audio_asset),
         "matte_asset": _asset_dto(session, matte_asset),
         "talk_asset": _asset_dto(session, talk_asset),
+        "clip_asset": _asset_dto(session, clip_asset),
         "talk_fallback": bool(talk_params.get("fallback")),
         "talk_bbox": talk_params.get("bbox"),
     }
@@ -216,8 +218,22 @@ def story_overview(story_id: int, session: Session = Depends(get_session)) -> di
     if story is None:
         raise HTTPException(status_code=404, detail="故事不存在")
 
+    final_asset = (
+        session.query(Asset)
+        .filter(
+            Asset.story_id == story.id,
+            Asset.asset_type == "FINAL",
+            Asset.ref_type == "story",
+            Asset.ref_id == str(story.id),
+        )
+        .order_by(Asset.version.desc())
+        .first()
+    )
+
     return {
         "story": StoryDTO.model_validate(story).model_dump(),
+        "final": _asset_dto(session, final_asset),
+        "final_video_url": story.final_video_url,
         "characters": [_char_dto(session, c) for c in story.characters],
         "scenes": [_scene_dto(session, s) for s in story.scenes],
         "shots": [_shot_dto(session, s) for s in sorted(story.shots, key=lambda x: x.sequence)],
@@ -304,3 +320,10 @@ def regenerate_shot_lipsync(shot_id: int, session: Session = Depends(get_session
     outcome = lip_service.regenerate_shot_lipsync(session, shot_id)
     shot = session.get(Shot, shot_id)
     return {"outcome": outcome, "shot": _shot_dto(session, shot)}
+
+
+@router.post("/stories/{story_id}/render")
+def render_story(story_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
+    result = render_service.render_story(session, story_id)
+    story = session.get(Story, story_id)
+    return {"story_id": story_id, "render": result, "status": story.status if story else None}

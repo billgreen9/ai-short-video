@@ -109,10 +109,18 @@ class ProductionWorkflow:
                 retry_policy=ACTIVITY_RETRY,
             )
 
+            self._set_stage("render")
+            render_result = await workflow.execute_activity(
+                "render_final",
+                story_id,
+                start_to_close_timeout=timedelta(minutes=20),
+                retry_policy=ACTIVITY_RETRY,
+            )
+
             self._set_stage("completed")
             return {
                 "story_id": story_id,
-                "status": "lipsync_ready",
+                "status": "completed",
                 "expand": expand_result,
                 "split": split_result,
                 "characters": character_result,
@@ -120,6 +128,7 @@ class ProductionWorkflow:
                 "compositions": composition_result,
                 "audio": audio_result,
                 "lipsync": lipsync_result,
+                "render": render_result,
             }
         except Exception as exc:  # noqa: BLE001  兜底落库 FAILED，再向上抛给 Temporal
             canceled = isinstance(exc, (Cancelled, CancelledError))

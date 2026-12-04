@@ -12,7 +12,7 @@ from temporalio import activity
 
 from ..db.base import SessionLocal
 from ..db.models import Story
-from ..domain import asset_service, audio_service, lip_service, story_service
+from ..domain import asset_service, audio_service, lip_service, render_service, story_service
 
 log = logging.getLogger(__name__)
 
@@ -97,6 +97,16 @@ def generate_shot_lipsync_activity(story_id: int) -> dict[str, Any]:
     try:
         summary = lip_service.generate_shot_lipsync(session, story_id)
         return {"story_id": story_id, "lipsync": summary}
+    finally:
+        session.close()
+
+
+@activity.defn(name="render_final")
+def render_final_activity(story_id: int) -> dict[str, Any]:
+    session = _session()
+    try:
+        result = render_service.render_story(session, story_id)
+        return {"story_id": story_id, "render": result}
     finally:
         session.close()
 

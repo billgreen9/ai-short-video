@@ -19,6 +19,7 @@ from .activities import (
     generate_scene_assets_activity,
     generate_shot_lipsync_activity,
     mark_story_failed_activity,
+    render_final_activity,
     split_script_activity,
     synthesize_story_audio_activity,
 )
@@ -49,6 +50,7 @@ async def main() -> None:
                 generate_composition_assets_activity,
                 synthesize_story_audio_activity,
                 generate_shot_lipsync_activity,
+                render_final_activity,
                 mark_story_failed_activity,
             ],
             activity_executor=activity_executor,
