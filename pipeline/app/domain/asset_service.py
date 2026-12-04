@@ -138,7 +138,20 @@ def _generate_loop(
     adapter: ImageAdapter,
     render,
     source_asset_ids: list[int] | None = None,
+    force: bool = False,
 ) -> GenerateOutcome:
+    # 断点恢复：非强制重生成时，已有通过审核的资产直接复用，不重复烧模型。
+    if not force:
+        approved = [
+            a
+            for a in list_versions(session, story_id, asset_type, ref_type, ref_id)
+            if a.review_status == "APPROVED"
+        ]
+        if approved:
+            last = approved[-1]
+            log.info("复用已通过资产 asset_id=%s %s/%s", last.id, asset_type, ref_id)
+            return GenerateOutcome(asset_id=last.id, status="READY", attempts=0, review=None)
+
     max_attempts = settings.review_max_retries + 1
     repair_notes: list[str] = []
     last_result: ReviewResult | None = None
@@ -267,6 +280,7 @@ def regenerate_character(session: Session, character_id: int, note: str | None =
         size=settings.char_size,
         adapter=adapter,
         render=lambda prompt, s=settings.char_size: adapter.text_to_image(prompt, s),
+        force=True,
     )
     char.status = outcome.status
     if out := outcome.asset_id:
@@ -292,6 +306,7 @@ def regenerate_scene(session: Session, scene_id: int, note: str | None = None) -
         size=settings.scene_size,
         adapter=adapter,
         render=lambda prompt, s=settings.scene_size: adapter.text_to_image(prompt, s),
+        force=True,
     )
     scene.status = outcome.status
     if out := outcome.asset_id:
@@ -371,6 +386,7 @@ def _build_composition(
     story: Story,
     shot: Shot,
     note: str | None = None,
+    force: bool = False,
 ) -> GenerateOutcome:
     refs, char_names, scene_name = _resolve_composition_refs(session, story, shot)
     if not refs:
@@ -408,6 +424,7 @@ def _build_composition(
         adapter=adapter,
         render=render,
         source_asset_ids=ref_ids,
+        force=force,
     )
 
 
@@ -435,7 +452,7 @@ def regenerate_shot(session: Session, shot_id: int, note: str | None = None) -> 
     if shot is None:
         raise NotFound(f"镜头不存在: {shot_id}")
     story = session.get(Story, shot.story_id)
-    outcome = _build_composition(session, story=story, shot=shot, note=note)
+    outcome = _build_composition(session, story=story, shot=shot, note=note, force=True)
     shot.status = outcome.status
     if out := outcome.asset_id:
         shot.current_asset_id = out

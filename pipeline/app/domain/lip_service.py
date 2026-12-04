@@ -88,6 +88,7 @@ def _process_shot(
     matting: MattingAdapter,
     media: MediaAdapter,
     lipsync: LipSyncAdapter,
+    force: bool = False,
 ) -> dict:
     if not (shot.dialogue or "").strip():
         return {"shot_id": shot.shot_id, "status": "SKIPPED", "reason": "no_dialogue"}
@@ -95,6 +96,12 @@ def _process_shot(
     comp = session.get(Asset, shot.current_asset_id) if shot.current_asset_id else None
     if comp is None:
         return {"shot_id": shot.shot_id, "status": "PENDING", "reason": "no_composition"}
+
+    # 断点恢复：已有口型视频且就绪，非强制时复用，不重复跑重模型。
+    if not force:
+        existing = _latest_asset(session, story.id, "TALKING", "shot", shot.shot_id)
+        if existing and existing.review_status == "APPROVED":
+            return {"shot_id": shot.shot_id, "status": "READY", "reason": "reused"}
     comp_local = _ensure_local(session, comp)
     if not comp_local:
         return {"shot_id": shot.shot_id, "status": "PENDING", "reason": "composition_unreachable"}
@@ -214,6 +221,7 @@ def generate_shot_lipsync(session: Session, story_id: int) -> dict:
     for shot in sorted(story.shots, key=lambda x: x.sequence):
         outcome = _process_shot(
             session, story=story, shot=shot, matting=matting, media=media, lipsync=lipsync,
+            force=False,
         )
         summary[shot.shot_id] = outcome["status"]
 
@@ -236,5 +244,6 @@ def regenerate_shot_lipsync(session: Session, shot_id: int) -> dict:
         matting=MattingAdapter(),
         media=MediaAdapter(),
         lipsync=LipSyncAdapter(),
+        force=True,
     )
     return outcome

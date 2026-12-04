@@ -106,7 +106,8 @@ def mark_story_failed_activity(story_id: int, reason: str) -> None:
     session = _session()
     try:
         story = session.get(Story, story_id)
-        if story:
+        # 终态（完成 / 失败 / 取消）不被失败兜底覆盖。
+        if story and story.status not in ("COMPLETED", "FAILED", "CANCELED"):
             story.status = "FAILED"
             story.error = reason[:1000]
             session.commit()

@@ -16,7 +16,11 @@ from ..db.base import get_session
 from ..db.models import Asset, Character, Review, Scene, Shot, Story
 from ..domain import asset_service, audio_service, lip_service, story_service
 from ..schemas import CreateStoryRequest, StoryDTO
-from ..workflow.starter import start_production_workflow
+from ..workflow.starter import (
+    cancel_production_workflow,
+    fetch_workflow_progress,
+    start_production_workflow,
+)
 
 router = APIRouter(prefix="/api/pipeline", tags=["pipeline"])
 log = logging.getLogger(__name__)
@@ -160,6 +164,32 @@ def get_story(story_id: int, session: Session = Depends(get_session)) -> StoryDT
     if story is None:
         raise HTTPException(status_code=404, detail="故事不存在")
     return StoryDTO.model_validate(story)
+
+
+@router.post("/stories/{story_id}/cancel")
+async def cancel_story(story_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
+    story = session.get(Story, story_id)
+    if story is None:
+        raise HTTPException(status_code=404, detail="故事不存在")
+    cancelled = await cancel_production_workflow(story_id)
+    if story.status not in ("COMPLETED", "FAILED", "CANCELED"):
+        story.status = "CANCELED"
+        session.commit()
+    return {"story_id": story_id, "cancelled": cancelled, "status": story.status}
+
+
+@router.get("/stories/{story_id}/progress")
+async def story_progress(story_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
+    story = session.get(Story, story_id)
+    if story is None:
+        raise HTTPException(status_code=404, detail="故事不存在")
+    workflow = await fetch_workflow_progress(story_id)
+    return {
+        "story_id": story_id,
+        "status": story.status,
+        "error": story.error,
+        "workflow": workflow,
+    }
 
 
 @router.get("/tasks")

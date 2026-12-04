@@ -116,6 +116,7 @@ def _produce_shot_audio(
     story: Story,
     shot: Shot,
     adapter: TtsAdapter,
+    force: bool = False,
 ) -> dict:
     text = (shot.dialogue or "").strip()
     if not text:
@@ -127,6 +128,10 @@ def _produce_shot_audio(
         shot.status = "READY"
         session.commit()
         return {"shot_id": shot.shot_id, "status": "READY", "reason": "silent"}
+
+    # 断点恢复：已有配音且就绪，非强制时复用，不重复调云端 TTS。
+    if not force and shot.audio_url and shot.status == "READY":
+        return {"shot_id": shot.shot_id, "status": "READY", "reason": "reused"}
 
     voice_type, gender, _speaker = _voice_for_shot(session, story, shot)
     fallback_voice = _default_voice(gender)
@@ -175,7 +180,7 @@ def synthesize_story_audio(session: Session, story_id: int) -> dict:
     summary: dict[str, str] = {}
 
     for shot in sorted(story.shots, key=lambda x: x.sequence):
-        outcome = _produce_shot_audio(session, story=story, shot=shot, adapter=adapter)
+        outcome = _produce_shot_audio(session, story=story, shot=shot, adapter=adapter, force=False)
         summary[shot.shot_id] = outcome["status"]
 
     story.status = "AUDIO_READY"
@@ -191,5 +196,5 @@ def regenerate_shot_audio(session: Session, shot_id: int) -> dict:
     if story is None:
         raise NotFound(f"故事不存在: {shot.story_id}")
     adapter = TtsAdapter()
-    outcome = _produce_shot_audio(session, story=story, shot=shot, adapter=adapter)
+    outcome = _produce_shot_audio(session, story=story, shot=shot, adapter=adapter, force=True)
     return outcome

@@ -157,13 +157,35 @@
     async function selectTask(id) {
       state.current = id;
       await loadTasks();
-      const ov = await api(`/api/pipeline/stories/${id}/overview`);
+      const [ov, prog] = await Promise.all([
+        api(`/api/pipeline/stories/${id}/overview`),
+        api(`/api/pipeline/stories/${id}/progress`),
+      ]);
+      state.progress = prog;
+      const stage = prog.workflow && prog.workflow.progress ? prog.workflow.progress.stage : '-';
+      const wfStatus = prog.workflow ? prog.workflow.status : '-';
       const chars = ov.characters.map(charCard).join('') || '<p class="empty">暂无角色</p>';
       const scenes = ov.scenes.map(sceneCard).join('') || '<p class="empty">暂无场景</p>';
       document.getElementById('detail').innerHTML = `
+        <section><h2>进度：${statusBadge(prog.status)} · 阶段 ${stage} · 工作流 ${wfStatus}
+          <button onclick="cancelStory(this)" style="margin-left:10px">取消任务</button></h2></section>
         <section><h2>角色标准图（${ov.characters.length}）</h2><div class="grid">${chars}</div></section>
         <section><h2>场景背景图（${ov.scenes.length}）</h2><div class="grid">${scenes}</div></section>
         <section><h2>镜头融合图 / 配音 / 口型（${ov.shots.length}） <button onclick="synthesizeAllAudio(this)">合成全部配音</button> <button onclick="generateAllLipsync(this)">生成全部口型</button></h2><div class="grid">${ov.shots.map(shotCard).join('') || '<p class="empty">暂无镜头</p>'}</div></section>`;
+    }
+
+    async function cancelStory(btn) {
+      if (!confirm('确认取消当前流水线任务？已生成的资产会保留。')) return;
+      btn.disabled = true;
+      btn.textContent = '取消中…';
+      try {
+        await fetch(`/api/pipeline/stories/${state.current}/cancel`, { method: 'POST' });
+        await selectTask(state.current);
+      } catch (e) {
+        alert('取消失败: ' + e.message);
+        btn.disabled = false;
+        btn.textContent = '取消任务';
+      }
     }
 
     async function regenerate(kind, id, btn) {
