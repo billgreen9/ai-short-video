@@ -1,0 +1,97 @@
+"""Pydantic 契约：LLM 结构化输出 + API DTO。"""
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+ShotType = Literal["SPEAKING", "ACTION", "REACTION"]
+
+
+# ---------- LLM：故事扩写 ----------
+class ExpandStoryResult(BaseModel):
+    title: str = ""
+    genre: str = ""
+    global_style: str = "真人写实"
+    content: str = Field(description="剧本正文，含对白/语气/情绪/动作")
+    degraded: bool = False
+
+
+# ---------- LLM：拆分镜 / 角色 / 场景 ----------
+class VoiceSpec(BaseModel):
+    gender: str = ""
+    pitch: str = ""
+    speed: str = ""
+    voice_id: str = ""
+
+
+class CharacterSpec(BaseModel):
+    char_id: str
+    name: str = ""
+    age: str = ""
+    appearance: str = ""
+    face: str = ""
+    hairstyle: str = ""
+    outfit: str = ""
+    body: str = ""
+    traits: str = ""
+    personality: str = ""
+    speaking_style: str = ""
+    voice: VoiceSpec = Field(default_factory=VoiceSpec)
+    portrait_prompt: dict[str, Any] = Field(default_factory=dict)
+
+
+class SceneSpec(BaseModel):
+    scene_id: str
+    name: str = ""
+    structure: str = ""
+    objects: str = ""
+    lighting: str = ""
+    color: str = ""
+    activity_area: str = ""
+    background_prompt: dict[str, Any] = Field(default_factory=dict)
+
+
+class ShotSpec(BaseModel):
+    shot_id: str
+    sequence: int = 0
+    shot_type: ShotType = "ACTION"
+    scene_id: str | None = None
+    characters: list[str] = Field(default_factory=list)
+    speaker_id: str | None = None
+    dialogue: str = ""
+    action: str = ""
+    expression: str = ""
+    emotion: str = ""
+    visual_description: str = ""
+    background_description: str = ""
+    composition: str = ""
+    estimated_duration: float | None = None
+    needs_lipsync: bool = False
+
+
+class SplitScriptResult(BaseModel):
+    title: str = ""
+    genre: str = ""
+    global_style: str = "真人写实"
+    characters: list[CharacterSpec] = Field(default_factory=list)
+    scenes: list[SceneSpec] = Field(default_factory=list)
+    shots: list[ShotSpec] = Field(default_factory=list)
+
+
+# ---------- API ----------
+class CreateStoryRequest(BaseModel):
+    raw_text: str
+    title: str = ""
+    config: dict[str, Any] = Field(default_factory=dict)
+
+
+class StoryDTO(BaseModel):
+    id: int
+    title: str
+    status: str
+    workflow_id: str | None = None
+    final_video_url: str | None = None
+    error: str | None = None
+
+    model_config = {"from_attributes": True}

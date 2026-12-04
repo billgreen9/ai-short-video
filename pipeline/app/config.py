@@ -1,0 +1,127 @@
+"""流水线独立配置。
+
+- 不 import 现有工程 `app.*`；所有路径 / 地址 / 阈值在此集中。
+- 方舟 LLM 凭证只读 `ai-writer/.env` 的 `DOUBAO_*`，不在本项目另存明文 Key。
+- 环境变量优先级：进程环境 > `pipeline/.env` > `ai-writer/.env`（仅 DOUBAO_*）。
+"""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+PIPELINE_ROOT = Path(__file__).resolve().parent.parent
+MEDIA_ROOT = PIPELINE_ROOT / "media"
+DEFAULT_AIWRITER_ENV = Path.home() / "PycharmProjects" / "ai-writer" / ".env"
+
+
+def _parse_dotenv(path: Path) -> dict[str, str]:
+    out: dict[str, str] = {}
+    if not path.exists():
+        return out
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        out[key.strip()] = value.strip().strip("'\"")
+    return out
+
+
+def _load_env_file(path: Path) -> None:
+    """加载 .env，不覆盖已有进程环境变量。"""
+    for key, value in _parse_dotenv(path).items():
+        os.environ.setdefault(key, value)
+
+
+@dataclass
+class Settings:
+    # ---- 路径 ----
+    pipeline_root: Path = PIPELINE_ROOT
+    media_root: Path = MEDIA_ROOT
+
+    # ---- PostgreSQL ----
+    pg_dsn: str = "postgresql://postgres:123456@127.0.0.1:5432/short-video"
+    pg_pool_min: int = 2
+    pg_pool_max: int = 10
+
+    # ---- Temporal ----
+    temporal_address: str = "127.0.0.1:7233"
+    temporal_namespace: str = "default"
+    temporal_task_queue: str = "pipeline-task-queue"
+
+    # ---- 素材存储 asset-store ----
+    asset_store_base: str = "http://127.0.0.1:8083"
+    asset_prefix: str = "pipeline/"
+    asset_timeout: int = 120
+
+    # ---- 方舟 LLM（凭证来自 ai-writer/.env）----
+    aiwriter_env_path: Path = DEFAULT_AIWRITER_ENV
+    ark_base_url: str = "https://ark.cn-beijing.volces.com/api/v3"
+    ark_api_key: str = ""
+    ark_model: str = "doubao-seed-2-0-mini-260428"
+    llm_timeout: int = 120
+    llm_max_retries: int = 2
+
+    # ---- 生图服务（懒启动，互斥见 ToolRunner）----
+    flux_base: str = "http://127.0.0.1:8000"
+    qwen_image_base: str = "http://127.0.0.1:50011"
+    image_timeout: int = 600
+    image_steps: int = 4
+
+    # ---- 媒体 ----
+    ffmpeg_bin: str = "/Users/liuquan/.local/bin/ffmpeg"
+    ffprobe_bin: str = "/Users/liuquan/.local/bin/ffprobe"
+    ffmpeg_timeout: int = 180
+
+    # ---- 阈值 ----
+    review_max_retries: int = 3
+    pre_roll: float = 0.3
+    post_roll: float = 0.3
+    log_level: str = "INFO"
+
+    # ---- 模型工作目录（ToolRunner 探活 / 自启用）----
+    flux_home: str = str(Path.home() / "tools" / "Flux2Klein")
+    qwen_image_home: str = str(Path.home() / "tools" / "qwen-image2.1")
+    rembg_venv_python: str = str(Path.home() / "tools" / "rembg" / ".venv" / "bin" / "python")
+    musetalk_conda_python: str = "/Users/liuquan/miniconda3/envs/musetalk-mlx/bin/python"
+    musetalk_weights_dir: str = str(Path.home() / "tools" / "musetalk-mlx" / "weights-mlx")
+
+    extras: dict = field(default_factory=dict)
+
+
+def _env(name: str, default: str | None = None) -> str | None:
+    value = os.environ.get(name)
+    return value if value not in (None, "") else default
+
+
+def load_settings() -> Settings:
+    # 1) 本模块 .env
+    _load_env_file(PIPELINE_ROOT / ".env")
+    # 2) ai-writer .env 仅补 DOUBAO_*（不覆盖进程/本模块已设值）
+    aiwriter = _parse_dotenv(DEFAULT_AIWRITER_ENV)
+    for key in ("DOUBAO_BASE_URL", "DOUBAO_API_KEY", "DOUBAO_DEFAULT_MODEL"):
+        if key in aiwriter:
+            os.environ.setdefault(key, aiwriter[key])
+
+    settings = Settings(
+        pg_dsn=_env("PG_DSN", Settings.pg_dsn),
+        temporal_address=_env("TEMPORAL_ADDRESS", Settings.temporal_address),
+        temporal_namespace=_env("TEMPORAL_NAMESPACE", Settings.temporal_namespace),
+        temporal_task_queue=_env("TEMPORAL_TASK_QUEUE", Settings.temporal_task_queue),
+        asset_store_base=_env("ASSET_STORE_BASE", Settings.asset_store_base).rstrip("/"),
+        asset_prefix=_env("ASSET_UPLOAD_PREFIX", Settings.asset_prefix),
+        ark_base_url=_env("DOUBAO_BASE_URL", Settings.ark_base_url).rstrip("/"),
+        ark_api_key=_env("DOUBAO_API_KEY", ""),
+        ark_model=_env("DOUBAO_DEFAULT_MODEL", Settings.ark_model),
+        flux_base=_env("FLUX_API_BASE", Settings.flux_base).rstrip("/"),
+        qwen_image_base=_env("IMAGE_API_BASE", Settings.qwen_image_base).rstrip("/"),
+        flux_home=_env("FLUX_SERVICE_HOME", Settings.flux_home),
+        qwen_image_home=_env("IMAGE_SERVICE_HOME", Settings.qwen_image_home),
+        log_level=_env("LOG_LEVEL", Settings.log_level),
+    )
+    settings.media_root.mkdir(parents=True, exist_ok=True)
+    return settings
+
+
+settings = load_settings()

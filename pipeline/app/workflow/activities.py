@@ -1,0 +1,64 @@
+"""Temporal Activity：每一步一个无状态活动，入参出参只传 ID / 小对象。
+
+活动为同步函数，由 Worker 的 ThreadPoolExecutor 包装；每个活动自行开启 DB 会话。
+"""
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from sqlalchemy.orm import Session
+from temporalio import activity
+
+from ..db.base import SessionLocal
+from ..db.models import Story
+from ..domain import story_service
+
+log = logging.getLogger(__name__)
+
+
+def _session() -> Session:
+    return SessionLocal()
+
+
+@activity.defn(name="expand_story")
+def expand_story_activity(story_id: int) -> dict[str, Any]:
+    session = _session()
+    try:
+        result = story_service.expand_story(session, story_id)
+        return {
+            "story_id": story_id,
+            "title": result.title,
+            "degraded": result.degraded,
+            "content_chars": len(result.content),
+        }
+    finally:
+        session.close()
+
+
+@activity.defn(name="split_script")
+def split_script_activity(story_id: int) -> dict[str, Any]:
+    session = _session()
+    try:
+        result = story_service.split_script(session, story_id)
+        return {
+            "story_id": story_id,
+            "characters": len(result.characters),
+            "scenes": len(result.scenes),
+            "shots": len(result.shots),
+        }
+    finally:
+        session.close()
+
+
+@activity.defn(name="mark_story_failed")
+def mark_story_failed_activity(story_id: int, reason: str) -> None:
+    session = _session()
+    try:
+        story = session.get(Story, story_id)
+        if story:
+            story.status = "FAILED"
+            story.error = reason[:1000]
+            session.commit()
+    finally:
+        session.close()

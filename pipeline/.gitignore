@@ -1,0 +1,4 @@
+# 本模块运行产物（不进 Git）
+media/
+*.log
+.run.pid
