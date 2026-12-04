@@ -31,6 +31,8 @@ SPLIT_SYSTEM = """你是分镜导演。把剧本拆成角色、场景与镜头�
 - char_id / scene_id / shot_id 全局唯一且可追溯，同一场景的多个镜头复用同一 scene_id；
 - 镜头类型 shot_type ∈ SPEAKING / ACTION / REACTION；有台词的镜头 needs_lipsync=true；
 - 角色名用 characters 里的 char_id 关联，speaker_id 为说话角色 char_id；
+- voice.voice_id 一律留空字符串，音色由系统按 gender 分配，不要自行编造音色编号；
+- 镜头总数控制在 4–6 个，对白简短；
 - 只输出 JSON，不要多余解释。
 
 输出 JSON 结构：

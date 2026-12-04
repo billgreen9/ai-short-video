@@ -71,9 +71,9 @@ class Settings:
     image_timeout: int = 600
     image_steps: int = 4
     image_start_wait: int = 120
-    char_size: str = "768x1024"
-    scene_size: str = "1024x768"
-    comp_size: str = "1024x768"
+    char_size: str = "480x640"
+    scene_size: str = "640x480"
+    comp_size: str = "640x480"
 
     # ---- 审核 ----
     review_enabled: bool = True           # false 时跳过 VL 审核，候选图自动通过
@@ -173,6 +173,9 @@ def load_settings() -> Settings:
         qwen_image_base=_env("IMAGE_API_BASE", Settings.qwen_image_base).rstrip("/"),
         qwen_vl_base=_env("VL_API_BASE", Settings.qwen_vl_base).rstrip("/"),
         image_provider=_env("IMAGE_PROVIDER", Settings.image_provider),
+        char_size=_env("CHAR_SIZE", Settings.char_size),
+        scene_size=_env("SCENE_SIZE", Settings.scene_size),
+        comp_size=_env("COMP_SIZE", Settings.comp_size),
         review_enabled=_env_bool("REVIEW_ENABLED", Settings.review_enabled),
         tts_proxy_base=_env("TTS_PROXY_BASE", Settings.tts_proxy_base).rstrip("/"),
         tts_voice_fallback=_env_bool("TTS_VOICE_FALLBACK", Settings.tts_voice_fallback),
