@@ -68,6 +68,11 @@ def _concurrency_group(run: dict) -> str:
     node_type = run.get("node_type")
     params = run.get("params") or {}
     if node_type == "image_gen":
+        model = str(params.get("model") or "flux")
+        if model == MINIMAX_ENGINE:
+            return "minimax"
+        if model == "volcano":
+            return "volcano"
         return "local_image"
     if node_type == "video_gen":
         engine = str(params.get("engine") or "ffmpeg")
@@ -209,7 +214,7 @@ def _execute_claimed(claimed: dict, group: str, started: float) -> None:
             UPDATE sv_node_run
             SET status = 'succeeded', output = %s, provider = %s, error = NULL,
                 elapsed_ms = %s, finished_at = now(), updated_at = now()
-            WHERE id = %s
+            WHERE id = %s AND status = 'running'
             """,
             (Jsonb(output), provider, elapsed, claimed["id"]),
         )

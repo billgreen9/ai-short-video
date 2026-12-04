@@ -10,10 +10,23 @@ from ..services.storage import probe_media, upload_file
 
 router = APIRouter(prefix="/api", tags=["assets"])
 
+ALLOWED_SUFFIXES = {
+    ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp",
+    ".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi",
+    ".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac",
+}
+
 
 @router.post("/assets/upload")
 async def upload_asset(file: UploadFile = File(...)) -> dict:
     suffix = os.path.splitext(file.filename or "")[1].lower()
+    if suffix not in ALLOWED_SUFFIXES:
+        raise ApiError(
+            "UNSUPPORTED_FORMAT",
+            "不支持的文件格式，请上传常见图片（jpg/png/webp/gif）"
+            "、视频（mp4/mov/webm）或音频（mp3/wav/m4a）文件",
+            415,
+        )
     tmp_path = os.path.join(config.TMP_DIR, f"upload_{uuid.uuid4().hex}{suffix}")
 
     max_bytes = config.MAX_UPLOAD_MB * 1024 * 1024

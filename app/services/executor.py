@@ -10,7 +10,9 @@ from ..errors import ApiError
 from . import storage
 from .providers import (
     ProviderError,
+    image_ark,
     image_flux,
+    image_minimax,
     image_qwen,
     video_ark,
     video_ffmpeg,
@@ -166,6 +168,12 @@ def _run_image(run: dict, inputs: dict) -> tuple[dict, str]:
         )
         image_qwen.generate(prompt, size, out_path, ref_path=ref_path)
         provider = "qwen-image"
+    elif model == "minimax_h3":
+        image_minimax.generate(prompt, size, out_path, ref_urls)
+        provider = "minimax"
+    elif model == "volcano":
+        image_ark.generate(prompt, size, out_path, ref_urls)
+        provider = "ark"
     else:
         # flux 支持多张参考图做多图参考；中文提示词在 provider 内转为英文
         ref_paths = [

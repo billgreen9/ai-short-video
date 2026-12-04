@@ -68,6 +68,12 @@ export const runNode = (graphId: number, nodeId: string, force = false) =>
     jsonInit('POST', { force }),
   );
 
+export const cancelRun = (graphId: number, nodeId: string) =>
+  request<{ canceled_run_id: number | null }>(
+    `/api/graphs/${graphId}/nodes/${nodeId}/cancel`,
+    { method: 'POST' },
+  );
+
 export const runGraph = (graphId: number) =>
   request<{ group_id: string; runs: { node_id: string; run_id: number }[] }>(
     `/api/graphs/${graphId}/run`,

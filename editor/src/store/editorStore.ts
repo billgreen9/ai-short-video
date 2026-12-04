@@ -10,14 +10,17 @@ import {
 import { create } from 'zustand';
 
 import * as api from '../lib/api';
+import { IMAGE_SIZES, pickImageSize } from '../lib/imageSizes';
 import type {
   GraphJSON,
   GraphSummary,
+  MentionRef,
   NodeRunState,
   NodeSpec,
   RunPayload,
   RunStatus,
 } from '../lib/types';
+import { VIDEO_RESOLUTIONS, useSettingsStore } from './settingsStore';
 
 export interface CanvasNodeData extends Record<string, unknown> {
   kind: string;
@@ -27,6 +30,7 @@ export interface CanvasNodeData extends Record<string, unknown> {
   title?: string;
   refUrls?: string[];
   selectedRunId?: number;
+  mentions?: MentionRef[];
 }
 
 export type CanvasNode = Node<CanvasNodeData, 'canvas'>;
@@ -80,6 +84,7 @@ interface EditorState {
   loadHistory: (id: string) => Promise<RunPayload[]>;
   deleteVersion: (id: string, runId: number, deleteFiles?: boolean) => Promise<boolean>;
   runNode: (id: string, force?: boolean) => Promise<void>;
+  cancelRun: (id: string) => Promise<void>;
   requestRunNode: (id: string) => void;
   cancelRegenerate: () => void;
   confirmRegenerate: () => Promise<void>;
@@ -145,6 +150,7 @@ function toFlowNodes(graph: GraphJSON): CanvasNode[] {
       title: node.data?.title,
       refUrls: node.data?.refUrls,
       selectedRunId: node.data?.selectedRunId,
+      mentions: node.data?.mentions,
     },
   }));
 }
@@ -178,6 +184,7 @@ function toGraphJSON(
         ...(node.data.title ? { title: node.data.title } : {}),
         ...(node.data.refUrls?.length ? { refUrls: node.data.refUrls } : {}),
         ...(node.data.selectedRunId ? { selectedRunId: node.data.selectedRunId } : {}),
+        ...(node.data.mentions?.length ? { mentions: node.data.mentions } : {}),
       },
     })),
     edges: edges.map((edge) => ({
@@ -576,6 +583,23 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
     for (const param of spec?.params ?? []) {
       if (param.default !== undefined) params[param.key] = param.default;
     }
+    // 全局默认设置只影响新建节点
+    const settings = useSettingsStore.getState();
+    if (kind === 'image_gen') {
+      params.model = settings.imageModel;
+      params.ratio = settings.imageRatio;
+      params.size = IMAGE_SIZES[settings.imageRatio]?.includes(settings.imageSize)
+        ? settings.imageSize
+        : pickImageSize(settings.imageRatio, settings.imageSize);
+    } else if (kind === 'video_gen') {
+      params.engine = settings.videoEngine;
+      params.ratio = settings.videoRatio;
+      params.duration = settings.videoDuration;
+      const resolutions = VIDEO_RESOLUTIONS[settings.videoEngine] ?? VIDEO_RESOLUTIONS.ffmpeg;
+      params.resolution = resolutions.includes(settings.videoResolution)
+        ? settings.videoResolution
+        : resolutions[0];
+    }
     const isMedia = kind === 'image_gen' || kind === 'video_gen';
     const node: CanvasNode = {
       id: uid('n'),
@@ -786,6 +810,30 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
           },
         },
       });
+    } catch (error) {
+      set({ toast: (error as Error).message });
+    }
+  },
+
+  cancelRun: async (id) => {
+    const graphId = get().graphId;
+    if (!graphId) return;
+    try {
+      const result = await api.cancelRun(graphId, id);
+      const run = get().runs[id];
+      if (result.canceled_run_id) {
+        set({
+          runs: run
+            ? {
+                ...get().runs,
+                [id]: { ...run, status: 'canceled', error: null, elapsedMs: null },
+              }
+            : get().runs,
+          toast: '已取消生成',
+        });
+      } else {
+        set({ toast: '当前没有可取消的任务' });
+      }
     } catch (error) {
       set({ toast: (error as Error).message });
     }

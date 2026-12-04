@@ -11,8 +11,11 @@ import {
   IconPlus,
   IconSearch,
   IconShare,
+  IconWrench,
   IconX,
 } from './icons';
+import { SafeImage } from './SafeImage';
+import { SettingsDialog } from './SettingsDialog';
 import { TypeIcon } from './typeIcons';
 
 const SAVE_LABEL: Record<string, string> = {
@@ -105,7 +108,7 @@ function GenerationHistory({ onClose }: { onClose: () => void }) {
                 {item.kind === 'video' ? (
                   <video src={`${item.url}#t=0.1`} muted playsInline preload="metadata" />
                 ) : (
-                  <img src={item.url} alt={item.name} />
+                  <SafeImage src={item.url} alt={item.name} />
                 )}
               </span>
               <span>
@@ -242,6 +245,7 @@ export function TopBar() {
   const [anchor, setAnchor] = useState<MenuAnchor>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<GraphSummary | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const historyRef = useRef<HTMLDivElement>(null);
@@ -363,6 +367,17 @@ export function TopBar() {
       </div>
 
       <div className="tb-right">
+        <button
+          className={`icon-btn ${settingsOpen ? 'active' : ''}`}
+          title="生成默认设置（图片 / 视频模型与尺寸）"
+          onClick={() => {
+            setSettingsOpen(true);
+            setSearchOpen(false);
+            setHistoryOpen(false);
+          }}
+        >
+          <IconWrench size={15} />
+        </button>
         <div className="search-wrap" ref={searchRef}>
           <button
             className={`icon-btn ${searchOpen ? 'active' : ''}`}
@@ -397,6 +412,8 @@ export function TopBar() {
         </button>
         <div className="avatar" title="本地单用户">SV</div>
       </div>
+
+      {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
 
       {pendingDelete && (
         <div className="modal-mask" onClick={() => setPendingDelete(null)}>

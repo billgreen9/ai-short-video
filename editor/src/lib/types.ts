@@ -24,6 +24,13 @@ export interface NodeSpec {
   concurrency: string;
 }
 
+export interface MentionRef {
+  nodeId: string;
+  kind: 'text' | 'image';
+  title: string;
+  url?: string;
+}
+
 export interface GraphNodeJSON {
   id: string;
   type: string;
@@ -36,6 +43,7 @@ export interface GraphNodeJSON {
     title?: string;
     refUrls?: string[];
     selectedRunId?: number;
+    mentions?: MentionRef[];
   };
 }
 

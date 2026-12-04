@@ -1,19 +1,33 @@
 import { useInternalNode, useViewport } from '@xyflow/react';
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type ClipboardEvent as ReactClipboardEvent,
+  type DragEvent as ReactDragEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 
+import { IMAGE_DEFAULT_SIZE, IMAGE_SIZES, formatImageSize } from '../lib/imageSizes';
+import type { MentionRef } from '../lib/types';
 import { useEditorStore } from '../store/editorStore';
 import {
   IconArrowUp,
+  IconAt,
   IconChevronDown,
   IconCursor,
   IconFolder,
   IconImage,
   IconPlus,
+  IconStop,
   IconText,
   IconUpload,
   IconVideoBox,
   IconX,
 } from './icons';
+import { SafeImage } from './SafeImage';
 
 const STATUS_LABEL: Record<string, string> = {
   idle: '待生成',
@@ -43,27 +57,38 @@ function optionLabel(option: string | number) {
   return OPTION_LABELS[String(option)] ?? String(option);
 }
 
-// 图片节点尺寸：与后端白名单一致，切换比例时选中该比例的默认尺寸
-const IMAGE_SIZES: Record<string, string[]> = {
-  '16:9': ['256x144', '480x270', '640x360', '854x480', '960x540', '1280x720', '1920x1080'],
-  '9:16': ['144x256', '270x480', '360x640', '480x854', '540x960', '720x1280', '1080x1920'],
-  '1:1': ['320x320', '480x480', '512x512', '720x720', '1024x1024', '1280x1280', '1920x1920'],
-  '4:3': ['640x480'],
-  '3:4': ['480x640'],
+// 图片模型名称比视频引擎更具体，单独列一份
+const IMAGE_MODEL_LABELS: Record<string, string> = {
+  flux: 'Flux 本地',
+  'qwen-image2.1': 'Qwen Image 2.1 本地',
+  minimax_h3: 'MiniMax H3 Image',
+  volcano: '火山 Seedream',
 };
 
-const IMAGE_DEFAULT_SIZE: Record<string, string> = {
-  '16:9': '854x480',
-  '9:16': '480x854',
-  '1:1': '480x480',
-  '4:3': '640x480',
-  '3:4': '480x640',
+// 各模型参考图上限：视频按引擎，图片按模型
+const VIDEO_REF_LIMIT: Record<string, number> = {
+  minimax_h3: 2,
+  volcano: 1,
+  ffmpeg: 1,
 };
-
-const formatSize = (size: string) => size.replace('x', ' × ');
+const IMAGE_REF_LIMIT: Record<string, number> = {
+  'qwen-image2.1': 1,
+  minimax_h3: 16,
+  volcano: 10,
+};
 
 /** 面板半宽 + 留白，用于把面板限制在窗口内 */
 const COMPOSER_HALF = 364;
+
+interface MentionOption {
+  key: string;
+  kind: 'text' | 'image';
+  nodeId: string;
+  title: string;
+  sub?: string;
+  url?: string;
+  expandable?: boolean;
+}
 
 export function MediaComposer() {
   const composerFor = useEditorStore((state) => state.composerFor);
@@ -71,14 +96,17 @@ export function MediaComposer() {
   const edges = useEditorStore((state) => state.edges);
   const specs = useEditorStore((state) => state.specs);
   const runs = useEditorStore((state) => state.runs);
+  const histories = useEditorStore((state) => state.histories);
   const updateNodeData = useEditorStore((state) => state.updateNodeData);
   const requestRunNode = useEditorStore((state) => state.requestRunNode);
+  const cancelRun = useEditorStore((state) => state.cancelRun);
   const closeComposer = useEditorStore((state) => state.closeComposer);
   const attachReference = useEditorStore((state) => state.attachReference);
   const removeEdge = useEditorStore((state) => state.removeEdge);
   const onNodesChange = useEditorStore((state) => state.onNodesChange);
   const openAssetPicker = useEditorStore((state) => state.openAssetPicker);
   const startPickSource = useEditorStore((state) => state.startPickSource);
+  const loadHistory = useEditorStore((state) => state.loadHistory);
 
   const fileRef = useRef<HTMLInputElement>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
@@ -93,6 +121,14 @@ export function MediaComposer() {
   const refTipTimer = useRef<number | undefined>(undefined);
   const refMenuRef = useRef<HTMLDivElement>(null);
   const refAddRef = useRef<HTMLButtonElement>(null);
+  const [refsDragOver, setRefsDragOver] = useState(false);
+  // @ 主体选择面板：at = 触发它的 @ 在输入框中的位置
+  const [mentionAt, setMentionAt] = useState<number | null>(null);
+  const [mentionQuery, setMentionQuery] = useState('');
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const [mentionLevel, setMentionLevel] = useState<{ nodeId: string; title: string } | null>(
+    null,
+  );
   const internalNode = useInternalNode(composerFor ?? '');
   const viewport = useViewport();
 
@@ -100,9 +136,17 @@ export function MediaComposer() {
     setSettingsOpen(false);
     setRefMenuOpen(false);
     setRefTip(false);
+    setRefsDragOver(false);
+    setMentionAt(null);
+    setMentionLevel(null);
   }, [composerFor]);
 
   useEffect(() => () => window.clearTimeout(refTipTimer.current), []);
+
+  // 查询词或层级的切换都要把高亮重置到第一项
+  useEffect(() => {
+    setMentionIndex(0);
+  }, [mentionQuery, mentionLevel?.nodeId]);
 
   const showRefTip = () => {
     setRefTip(true);
@@ -167,7 +211,7 @@ export function MediaComposer() {
 
   const inEdges = edges.filter((edge) => edge.target === id);
   const sourceKindOf = (edge: { source: string }) =>
-    nodes.find((node) => node.id === edge.source)?.data.kind;
+    nodes.find((item) => item.id === edge.source)?.data.kind;
   const textEdge = inEdges.find((edge) => sourceKindOf(edge) === 'text');
   const textSrc = textEdge ? nodes.find((item) => item.id === textEdge.source) : undefined;
   const imageEdges = inEdges.filter((edge) =>
@@ -198,12 +242,12 @@ export function MediaComposer() {
   const ratioParam = spec.params.find((param) => param.key === 'ratio');
   const modelParam = spec.params.find((param) => param.key === 'model');
   const engineParam = spec.params.find((param) => param.key === 'engine');
-  const ratio = String(node.data.params?.ratio ?? ratioParam?.default ?? '4:3');
+  const ratio = String(node.data.params?.ratio ?? ratioParam?.default ?? '16:9');
   const imageSizeOptions = IMAGE_SIZES[ratio] ?? [];
   const savedImageSize = String(node.data.params?.size ?? '');
   const imageSize = imageSizeOptions.includes(savedImageSize)
     ? savedImageSize
-    : IMAGE_DEFAULT_SIZE[ratio] ?? '640x480';
+    : IMAGE_DEFAULT_SIZE[ratio] ?? '854x480';
   const model = String(node.data.params?.model ?? modelParam?.default ?? 'flux');
 
   // 视频节点：大模型引擎（火山/Flux）走豆包式面板，ffmpeg 保持下拉
@@ -234,15 +278,9 @@ export function MediaComposer() {
   const videoDuration = Number(node.data.params?.duration ?? 5);
 
   // ---- 各模型/引擎的真实能力边界：参考图数量、时长、分辨率 ----
-  const REF_LIMIT: Record<string, number> = {
-    'qwen-image2.1': 1,
-    minimax_h3: 2,
-    volcano: 1,
-    ffmpeg: 1,
-  };
   const refLimit = isVideo
-    ? REF_LIMIT[engine] ?? 1
-    : REF_LIMIT[model] ?? Number.POSITIVE_INFINITY;
+    ? VIDEO_REF_LIMIT[engine] ?? 1
+    : IMAGE_REF_LIMIT[model] ?? Number.POSITIVE_INFINITY;
   const refAtLimit = refTotal >= refLimit;
   let refLimitReason = '';
   if (isVideo) {
@@ -251,6 +289,10 @@ export function MediaComposer() {
     else if (engine === 'ffmpeg') refLimitReason = 'ffmpeg 引擎仅使用 1 张参考图';
   } else if (model === 'qwen-image2.1') {
     refLimitReason = 'Qwen Image 2.1 仅支持 1 张参考图，切换 Flux 可上传多张';
+  } else if (model === 'minimax_h3') {
+    refLimitReason = 'MiniMax H3 Image 最多支持 16 张参考图';
+  } else if (model === 'volcano') {
+    refLimitReason = '火山 Seedream 最多支持 10 张参考图';
   }
 
   const refRoleOf = (index: number): string => {
@@ -285,7 +327,11 @@ export function MediaComposer() {
   // Seedance 参考图场景不支持 1080p
   const volcano1080Blocked = isVideo && engine === 'volcano' && refTotal > 0 && shownResolution === '1080P';
   const blockReason = !isVideo
-    ? ''
+    ? model === 'minimax_h3' && refTotal > 16
+      ? 'MiniMax H3 Image 最多 16 张参考图，请先移除多余的图片'
+      : model === 'volcano' && refTotal > 10
+        ? '火山 Seedream 最多 10 张参考图，请先移除多余的图片'
+        : ''
     : engine === 'ffmpeg' && refTotal === 0
       ? 'ffmpeg 引擎需要 1 张图片输入'
       : minimax && refTotal > 2
@@ -294,18 +340,231 @@ export function MediaComposer() {
           ? '火山参考图场景不支持 1080P，请改选 720P 或 480P'
           : '';
 
-  // 提交前把旧数据里的越界参数修正为引擎合法值
+  // ---- @ 主体引用 ----
+  const mentions = node.data.mentions ?? [];
+  const nameOf = (target: { id: string; data: { kind: string; title?: string } }) => {
+    const targetSpec = specs.find((item) => item.type === target.data.kind);
+    const index =
+      nodes.filter((item) => item.data.kind === target.data.kind).findIndex((item) => item.id === target.id) +
+      1;
+    return (target.data.title ?? '').trim() || `${targetSpec?.label ?? target.data.kind} ${index}`;
+  };
+
+  const mentionActive = mentionAt !== null;
+  const queryText = mentionQuery.trim().toLowerCase();
+  const textOptions: MentionOption[] = nodes
+    .filter((item) => item.data.kind === 'text' || item.data.kind === 'note')
+    .map((item) => ({
+      key: `t:${item.id}`,
+      kind: 'text' as const,
+      nodeId: item.id,
+      title: nameOf(item),
+      sub: (item.data.prompt ?? '').trim().slice(0, 42),
+    }))
+    .filter(
+      (option) =>
+        !queryText || `${option.title} ${option.sub ?? ''}`.toLowerCase().includes(queryText),
+    );
+  const imageOptions: MentionOption[] = nodes
+    .map((item): MentionOption | null => {
+      if (!['image_asset', 'image_gen'].includes(item.data.kind)) return null;
+      const url = runs[item.id]?.output?.url ?? item.data.assetUrl;
+      if (!url) return null;
+      return {
+        key: `i:${item.id}`,
+        kind: 'image',
+        nodeId: item.id,
+        title: nameOf(item),
+        url,
+        expandable: item.data.kind === 'image_gen' && (runs[item.id]?.historyCount ?? 0) >= 2,
+      };
+    })
+    .filter((option): option is MentionOption => Boolean(option))
+    .filter((option) => !queryText || option.title.toLowerCase().includes(queryText));
+  const versionOptions: MentionOption[] = mentionLevel
+    ? (histories[mentionLevel.nodeId] ?? [])
+        .map((item, index) => ({
+          key: `v:${item.run_id}`,
+          kind: 'image' as const,
+          nodeId: mentionLevel.nodeId,
+          title: `${mentionLevel.title} · 版本 ${index + 1}`,
+          url: item.output?.url,
+        }))
+        .filter((option) => Boolean(option.url))
+    : [];
+  const activeOptions = mentionLevel ? versionOptions : [...textOptions, ...imageOptions];
+
+  const spliceMentionText = (value: string) => {
+    if (mentionAt === null) return value;
+    const caret = promptRef.current?.selectionStart ?? value.length;
+    return value.slice(0, mentionAt) + value.slice(caret);
+  };
+
+  const addMention = (option: MentionOption) => {
+    if (option.kind === 'image') {
+      if (!option.url) return;
+      const already =
+        (node.data.refUrls ?? []).includes(option.url) ||
+        mentions.some((item) => item.kind === 'image' && item.url === option.url);
+      if (!already && refTotal >= refLimit) {
+        setRefMenuOpen(false);
+        showRefTip();
+        return;
+      }
+      const nextMentions = mentions.filter(
+        (item) => !(item.kind === 'image' && item.url === option.url),
+      );
+      const next: MentionRef = {
+        nodeId: option.nodeId,
+        kind: 'image',
+        title: option.title,
+        url: option.url,
+      };
+      updateNodeData(id, {
+        prompt: spliceMentionText(node.data.prompt ?? ''),
+        mentions: [...nextMentions, next],
+        ...(already ? {} : { refUrls: [...(node.data.refUrls ?? []), option.url] }),
+      });
+    } else {
+      const nextMentions = mentions.filter(
+        (item) => !(item.kind === 'text' && item.nodeId === option.nodeId),
+      );
+      updateNodeData(id, {
+        prompt: spliceMentionText(node.data.prompt ?? ''),
+        mentions: [
+          ...nextMentions,
+          { nodeId: option.nodeId, kind: 'text', title: option.title },
+        ],
+      });
+    }
+    setMentionAt(null);
+    setMentionQuery('');
+    setMentionLevel(null);
+    requestAnimationFrame(() => promptRef.current?.focus());
+  };
+
+  const chooseMention = (option: MentionOption) => {
+    if (!mentionLevel && option.expandable) {
+      setMentionLevel({ nodeId: option.nodeId, title: option.title });
+      setMentionIndex(0);
+      void loadHistory(option.nodeId);
+      return;
+    }
+    addMention(option);
+  };
+
+  const removeMention = (index: number) => {
+    const target = mentions[index];
+    if (!target) return;
+    const nextMentions = mentions.filter((_, i) => i !== index);
+    const stillUsed =
+      target.kind === 'image' &&
+      nextMentions.some((item) => item.kind === 'image' && item.url === target.url);
+    updateNodeData(id, {
+      mentions: nextMentions,
+      ...(target.kind === 'image' && target.url && !stillUsed
+        ? { refUrls: (node.data.refUrls ?? []).filter((url) => url !== target.url) }
+        : {}),
+    });
+  };
+
+  const handlePromptChange = (event: ChangeEvent<HTMLTextAreaElement>) => {
+    const value = event.target.value;
+    updateNodeData(id, { prompt: value });
+    const caret = event.target.selectionStart ?? value.length;
+    const before = value.slice(0, caret);
+    const at = before.lastIndexOf('@');
+    if (at >= 0) {
+      const fragment = before.slice(at + 1);
+      const boundary = at === 0 || /[\s，。,.!?;:；：]/.test(before[at - 1]);
+      if (boundary && !/[\s@]/.test(fragment)) {
+        setMentionAt(at);
+        setMentionQuery(fragment);
+        if (mentionLevel) setMentionLevel(null);
+        return;
+      }
+    }
+    if (mentionAt !== null) {
+      setMentionAt(null);
+      setMentionQuery('');
+      setMentionLevel(null);
+    }
+  };
+
+  const handleMentionKey = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+    if (!mentionActive) return false;
+    const options = activeOptions;
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      setMentionIndex((index) => Math.min(options.length - 1, index + 1));
+      return true;
+    }
+    if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      setMentionIndex((index) => Math.max(0, index - 1));
+      return true;
+    }
+    if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      const option = options[mentionIndex];
+      if (option) chooseMention(option);
+      return true;
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      if (mentionLevel) {
+        setMentionLevel(null);
+        setMentionIndex(0);
+      } else {
+        setMentionAt(null);
+        setMentionQuery('');
+      }
+      return true;
+    }
+    return false;
+  };
+
+  const attachFiles = (files: File[]) => {
+    const images = files.filter((file) => file.type.startsWith('image/'));
+    if (!images.length) return;
+    const room = refLimit - refTotal;
+    if (room <= 0) {
+      showRefTip();
+      return;
+    }
+    const accepted = Number.isFinite(room) ? images.slice(0, room) : images;
+    void (async () => {
+      for (const file of accepted) {
+        await attachReference(id, file);
+      }
+    })();
+  };
+
+  // 提交前把旧数据里的越界参数修正为引擎合法值；文本主体拼入提示词
   const generate = () => {
     if (busy || blockReason) return;
-    const patch: Record<string, string | number> = {};
+    const paramPatch: Record<string, string | number> = {};
     if (minimax) {
-      if (shownDuration !== videoDuration) patch.duration = shownDuration;
-      if (!MINIMAX_RESOLUTIONS.includes(videoResolution)) patch.resolution = '768P';
+      if (shownDuration !== videoDuration) paramPatch.duration = shownDuration;
+      if (!MINIMAX_RESOLUTIONS.includes(videoResolution)) paramPatch.resolution = '768P';
     } else if (isVideo && engine === 'volcano' && shownResolution !== videoResolution) {
-      patch.resolution = shownResolution;
+      paramPatch.resolution = shownResolution;
     }
-    if (Object.keys(patch).length) {
-      updateNodeData(id, { params: { ...node.data.params, ...patch } });
+    const textContents = mentions
+      .filter((item) => item.kind === 'text')
+      .map((item) => nodes.find((target) => target.id === item.nodeId)?.data.prompt?.trim() ?? '')
+      .filter(Boolean);
+    const basePrompt = node.data.prompt ?? '';
+    const extra = textContents.filter((text) => !basePrompt.includes(text));
+    const nextPrompt = extra.length ? [basePrompt, ...extra].join('，') : basePrompt;
+    if (Object.keys(paramPatch).length || nextPrompt !== basePrompt) {
+      updateNodeData(id, {
+        ...(Object.keys(paramPatch).length
+          ? { params: { ...node.data.params, ...paramPatch } }
+          : {}),
+        ...(nextPrompt !== basePrompt ? { prompt: nextPrompt } : {}),
+      });
     }
     void requestRunNode(id);
   };
@@ -314,7 +573,12 @@ export function MediaComposer() {
   const startDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
     const target = event.target as HTMLElement;
-    if (target.closest('button, input, textarea, select, a, .gen-settings, .ref-menu')) return;
+    if (
+      target.closest(
+        'button, input, textarea, select, a, .gen-settings, .ref-menu, .mention-menu',
+      )
+    )
+      return;
     event.preventDefault();
     dragRef.current = {
       startX: event.clientX,
@@ -351,6 +615,41 @@ export function MediaComposer() {
     }
   };
 
+  const onRefsDrop = (event: ReactDragEvent<HTMLDivElement>) => {
+    if (!event.dataTransfer.files?.length) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setRefsDragOver(false);
+    attachFiles(Array.from(event.dataTransfer.files));
+  };
+
+  const onPromptPaste = (event: ReactClipboardEvent<HTMLTextAreaElement>) => {
+    const files = Array.from(event.clipboardData.files ?? []).filter((file) =>
+      file.type.startsWith('image/'),
+    );
+    if (!files.length) return;
+    event.preventDefault();
+    event.stopPropagation();
+    attachFiles(files);
+  };
+
+  const insertMentionTrigger = () => {
+    const value = node.data.prompt ?? '';
+    const caret = promptRef.current?.selectionStart ?? value.length;
+    const next = value.slice(0, caret) + '@' + value.slice(caret);
+    updateNodeData(id, { prompt: next });
+    setMentionAt(caret);
+    setMentionQuery('');
+    setMentionLevel(null);
+    setMentionIndex(0);
+    requestAnimationFrame(() => {
+      const input = promptRef.current;
+      if (!input) return;
+      input.focus();
+      input.setSelectionRange(caret + 1, caret + 1);
+    });
+  };
+
   return (
     <div
       className={`composer ${dragging ? 'is-dragging' : ''}`}
@@ -361,6 +660,15 @@ export function MediaComposer() {
       onPointerMove={onDragMove}
       onPointerUp={endDrag}
       onPointerCancel={endDrag}
+      onDragOver={(event) => {
+        if (!event.dataTransfer.types.includes('Files')) return;
+        event.preventDefault();
+        event.stopPropagation();
+      }}
+      onDrop={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+      }}
     >
       <div className="composer-head">
         <span className="composer-title">
@@ -376,14 +684,28 @@ export function MediaComposer() {
         </button>
       </div>
 
-      <div className="composer-refs">
+      <div
+        className={`composer-refs ${refsDragOver ? 'is-drop' : ''}`}
+        onDragOver={(event) => {
+          if (!event.dataTransfer.types.includes('Files')) return;
+          event.preventDefault();
+          event.stopPropagation();
+          setRefsDragOver(true);
+        }}
+        onDragLeave={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node)) {
+            setRefsDragOver(false);
+          }
+        }}
+        onDrop={onRefsDrop}
+      >
         {refChips.map((chip, index) => {
           const role = refRoleOf(index);
           const ignored = index >= refLimit;
           return (
             <div className={`ref-tile ${ignored ? 'is-ignored' : ''}`} key={chip.key}>
               {chip.url ? (
-                <img src={chip.url} alt="参考图" />
+                <SafeImage src={chip.url} alt="参考图" />
               ) : (
                 <div className="ref-empty">
                   <IconImage size={18} />
@@ -406,7 +728,7 @@ export function MediaComposer() {
           <button
             ref={refAddRef}
             className={`ref-add ${refMenuOpen ? 'is-open' : ''} ${refAtLimit ? 'is-disabled' : ''}`}
-            title={refAtLimit ? refLimitReason : '添加参考内容'}
+            title={refAtLimit ? refLimitReason : '添加参考内容（支持拖入图片）'}
             aria-disabled={refAtLimit}
             onClick={() => {
               if (refAtLimit) {
@@ -422,7 +744,7 @@ export function MediaComposer() {
           </button>
           {refTip && (
             <span className="ref-limit-tip" role="status">
-              {refLimitReason}
+              {refLimitReason || '参考图已达上限'}
             </span>
           )}
           {refMenuOpen && (
@@ -497,6 +819,12 @@ export function MediaComposer() {
         {!isVideo && model === 'qwen-image2.1' && refTotal > 1 && (
           <span className="composer-warn">Qwen 仅使用第 1 张参考图，其余不参与生成</span>
         )}
+        {!isVideo && model === 'minimax_h3' && refTotal > 16 && (
+          <span className="composer-warn">MiniMax H3 Image 最多 16 张参考图，请移除多余的图片</span>
+        )}
+        {!isVideo && model === 'volcano' && refTotal > 10 && (
+          <span className="composer-warn">火山 Seedream 最多 10 张参考图，请移除多余的图片</span>
+        )}
         {!isVideo && model !== 'qwen-image2.1' && refTotal > 1 && (
           <span className="composer-note">参考图按顺序对应提示词里的 image 1、image 2…</span>
         )}
@@ -514,26 +842,143 @@ export function MediaComposer() {
         )}
       </div>
 
-      <textarea
-        key={id}
-        ref={promptRef}
-        className="composer-input"
-        rows={2}
-        autoFocus
-        placeholder={
-          isVideo
-            ? '描述想要的视频效果（可与上游文本拼接），⌘+Enter 生成'
-            : '上传参考图、输入文字，描述你想生成的图片，⌘+Enter 生成'
-        }
-        value={node.data.prompt ?? ''}
-        onChange={(event) => updateNodeData(id, { prompt: event.target.value })}
-        onKeyDown={(event) => {
-          if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
-            event.preventDefault();
-            generate();
+      {mentions.length > 0 && (
+        <div className="mentions-row">
+          {mentions.map((item, index) => (
+            <span
+              className="mention-chip"
+              key={`${item.kind}-${item.nodeId}-${item.url ?? ''}-${index}`}
+              title={`主体：${item.title}`}
+            >
+              {item.kind === 'image' && item.url ? (
+                <SafeImage className="mention-thumb" src={item.url} alt="" />
+              ) : (
+                <span className="mention-icon">
+                  <IconText size={10} />
+                </span>
+              )}
+              <span className="mention-title">{item.title}</span>
+              <button
+                className="mention-x"
+                title="移除主体"
+                onClick={() => removeMention(index)}
+              >
+                <IconX size={9} />
+              </button>
+              {item.kind === 'image' && item.url && (
+                <span className="mention-hover">
+                  <SafeImage src={item.url} alt={item.title} />
+                </span>
+              )}
+            </span>
+          ))}
+        </div>
+      )}
+
+      <div className="composer-input-wrap">
+        {mentionActive && (
+          <div className="mention-menu" onMouseDown={(event) => event.preventDefault()}>
+            {mentionLevel ? (
+              <>
+                <div className="mm-head">
+                  <button
+                    className="mm-back"
+                    onClick={() => {
+                      setMentionLevel(null);
+                      setMentionIndex(0);
+                    }}
+                  >
+                    ‹ 返回
+                  </button>
+                  <span>{mentionLevel.title} · 选择图片</span>
+                </div>
+                {activeOptions.length === 0 ? (
+                  <div className="mm-empty">该节点暂无历史版本</div>
+                ) : (
+                  activeOptions.map((option, index) => (
+                    <button
+                      key={option.key}
+                      className={`mm-item ${index === mentionIndex ? 'active' : ''}`}
+                      onMouseEnter={() => setMentionIndex(index)}
+                      onClick={() => addMention(option)}
+                    >
+                      {option.url && <SafeImage className="mm-thumb" src={option.url} alt="" />}
+                      <span className="mm-text">
+                        <span className="mm-title">{option.title}</span>
+                      </span>
+                    </button>
+                  ))
+                )}
+              </>
+            ) : activeOptions.length === 0 ? (
+              <div className="mm-empty">没有可引用的文本或图片主体</div>
+            ) : (
+              <>
+                {textOptions.length > 0 && <div className="mm-label">文本</div>}
+                {textOptions.map((option, index) => (
+                  <button
+                    key={option.key}
+                    className={`mm-item ${index === mentionIndex ? 'active' : ''}`}
+                    onMouseEnter={() => setMentionIndex(index)}
+                    onClick={() => chooseMention(option)}
+                  >
+                    <span className="mm-icon">
+                      <IconText size={11} />
+                    </span>
+                    <span className="mm-text">
+                      <span className="mm-title">{option.title}</span>
+                      {option.sub && <span className="mm-sub">{option.sub}</span>}
+                    </span>
+                  </button>
+                ))}
+                {imageOptions.length > 0 && <div className="mm-label">图片（画布所有图片）</div>}
+                {imageOptions.map((option, index) => {
+                  const optionIndex = textOptions.length + index;
+                  return (
+                    <button
+                      key={option.key}
+                      className={`mm-item ${optionIndex === mentionIndex ? 'active' : ''}`}
+                      onMouseEnter={() => setMentionIndex(optionIndex)}
+                      onClick={() => chooseMention(option)}
+                    >
+                      {option.url && <SafeImage className="mm-thumb" src={option.url} alt="" />}
+                      <span className="mm-text">
+                        <span className="mm-title">{option.title}</span>
+                        {option.expandable && <span className="mm-sub">多个历史版本，点击选择</span>}
+                      </span>
+                    </button>
+                  );
+                })}
+              </>
+            )}
+          </div>
+        )}
+        <textarea
+          key={id}
+          ref={promptRef}
+          className="composer-input"
+          rows={2}
+          autoFocus
+          placeholder={
+            isVideo
+              ? '描述想要的视频效果，@ 引用主体，Enter 生成，Shift+Enter 换行'
+              : '描述你想生成的图片，@ 引用主体，Enter 生成，Shift+Enter 换行'
           }
-        }}
-      />
+          value={node.data.prompt ?? ''}
+          onChange={handlePromptChange}
+          onPaste={onPromptPaste}
+          onKeyDown={(event) => {
+            if (handleMentionKey(event)) return;
+            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              generate();
+            } else if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+              event.preventDefault();
+              generate();
+            }
+          }}
+        />
+      </div>
 
       {settingsOpen && isModelEngine && (
         <div className="gen-settings" ref={settingsRef}>
@@ -632,13 +1077,19 @@ export function MediaComposer() {
             >
               {imageSizeOptions.map((size) => (
                 <option key={size} value={size}>
-                  {formatSize(size)}
+                  {formatImageSize(size)}
                   {size === IMAGE_DEFAULT_SIZE[ratio] ? '（默认）' : ''}
                 </option>
               ))}
             </select>
             {model === 'qwen-image2.1' && refTotal > 0 ? (
               <p className="gs-hint">参考图模式下按原图比例出图，尺寸设置不生效</p>
+            ) : model === 'minimax_h3' ? (
+              <p className="gs-hint">
+                MiniMax H3 Image 要求像素总量 ≥ 655,360，过小尺寸会自动等比放大
+              </p>
+            ) : model === 'volcano' ? (
+              <p className="gs-hint">火山 Seedream 会将尺寸等比修正到模型支持的范围</p>
             ) : (
               <p className="gs-hint">输出尺寸会自动对齐到 16 的倍数（256~2048）</p>
             )}
@@ -647,6 +1098,13 @@ export function MediaComposer() {
       )}
 
       <div className="composer-bottom">
+        <button
+          className="mention-add"
+          title="引用画布中的文本或图片主体（@）"
+          onClick={insertMentionTrigger}
+        >
+          <IconAt size={13} />
+        </button>
         {isVideo &&
           !isModelEngine &&
           spec.params.map((param) =>
@@ -689,7 +1147,7 @@ export function MediaComposer() {
                 const key = String(value);
                 return (
                   <option key={key} value={key}>
-                    {optionLabel(key)}
+                    {IMAGE_MODEL_LABELS[key] ?? optionLabel(key)}
                   </option>
                 );
               })}
@@ -699,7 +1157,7 @@ export function MediaComposer() {
               title="画面比例与尺寸"
               onClick={() => setSettingsOpen((open) => !open)}
             >
-              {ratio} · {formatSize(imageSize)}
+              {ratio} · {formatImageSize(imageSize)}
               <IconChevronDown size={12} className="chip-chev" />
             </button>
           </>
@@ -763,12 +1221,22 @@ export function MediaComposer() {
           {run?.error ?? (run?.elapsedMs ? `${(run.elapsedMs / 1000).toFixed(1)}s` : '')}
         </span>
         <button
-          className="composer-send"
-          disabled={busy || Boolean(blockReason)}
-          title={blockReason || (busy ? '生成中' : status === 'succeeded' ? '重新生成' : '生成')}
-          onClick={generate}
+          className={`composer-send ${busy ? 'is-stop' : ''}`}
+          disabled={!busy && Boolean(blockReason)}
+          title={
+            busy
+              ? '停止生成'
+              : blockReason || (status === 'succeeded' ? '重新生成' : '生成（Enter）')
+          }
+          onClick={() => {
+            if (busy) {
+              void cancelRun(id);
+              return;
+            }
+            generate();
+          }}
         >
-          {busy ? <i className="spinner" /> : <IconArrowUp size={16} />}
+          {busy ? <IconStop size={12} /> : <IconArrowUp size={16} />}
         </button>
       </div>
     </div>

@@ -74,6 +74,10 @@ ARK_BASE_URL = os.environ.get(
 ARK_VIDEO_MODEL = os.environ.get("ARK_VIDEO_MODEL", "doubao-seedance-1-0-pro-250528")
 ARK_VIDEO_TIMEOUT = int(os.environ.get("ARK_VIDEO_TIMEOUT", "900"))
 ARK_VIDEO_POLL_SECONDS = float(os.environ.get("ARK_VIDEO_POLL_SECONDS", "3"))
+# 火山方舟图片生成（Seedream）
+ARK_IMAGE_MODEL = os.environ.get("ARK_IMAGE_MODEL", "doubao-seedream-5-0-lite-260128")
+ARK_IMAGE_TIMEOUT = int(os.environ.get("ARK_IMAGE_TIMEOUT", "600"))
+ARK_IMAGE_MAX_REFS = int(os.environ.get("ARK_IMAGE_MAX_REFS", "10"))
 
 # ---- 火山方舟提示词翻译（flux 引擎要求英文提示词）----
 ARK_PROMPT_API_KEY = os.environ.get("ARK_PROMPT_API_KEY", "") or ARK_API_KEY
@@ -86,6 +90,10 @@ MINIMAX_BASE_URL = os.environ.get("MINIMAX_BASE_URL", "https://api.minimax.cn").
 MINIMAX_VIDEO_MODEL = os.environ.get("MINIMAX_VIDEO_MODEL", "MiniMax-H3")
 MINIMAX_VIDEO_TIMEOUT = int(os.environ.get("MINIMAX_VIDEO_TIMEOUT", "3600"))
 MINIMAX_VIDEO_POLL_SECONDS = float(os.environ.get("MINIMAX_VIDEO_POLL_SECONDS", "10"))
+# ---- MiniMax H3-Image（同步图片生成接口）----
+MINIMAX_IMAGE_MODEL = os.environ.get("MINIMAX_IMAGE_MODEL", "MiniMax-H3-Image")
+MINIMAX_IMAGE_TIMEOUT = int(os.environ.get("MINIMAX_IMAGE_TIMEOUT", "600"))
+MINIMAX_IMAGE_MAX_REFS = int(os.environ.get("MINIMAX_IMAGE_MAX_REFS", "16"))
 
 # ---- 执行引擎 ----
 # 并发分组上限：本地模型（flux/qwen 图片与 flux 视频引擎）共用一个槽位；

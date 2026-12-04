@@ -39,7 +39,7 @@ NODE_SPECS: list[dict] = [
                 "key": "model",
                 "label": "模型",
                 "type": "select",
-                "options": ["flux", "qwen-image2.1"],
+                "options": ["flux", "qwen-image2.1", "minimax_h3", "volcano"],
                 "default": "flux",
             },
             {
@@ -47,7 +47,7 @@ NODE_SPECS: list[dict] = [
                 "label": "比例",
                 "type": "select",
                 "options": ["16:9", "9:16", "1:1", "4:3", "3:4"],
-                "default": "4:3",
+                "default": "16:9",
             },
             {
                 "key": "size",
@@ -62,7 +62,7 @@ NODE_SPECS: list[dict] = [
                     "1280x1280", "1920x1920",
                     "640x480", "480x640",
                 ],
-                "default": "640x480",
+                "default": "854x480",
             },
         ],
         "concurrency": "image",

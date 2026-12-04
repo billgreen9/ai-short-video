@@ -60,6 +60,11 @@ def run_graph(graph_id: int) -> dict:
     return {"group_id": group_id, "runs": created}
 
 
+@router.post("/graphs/{graph_id}/nodes/{node_id}/cancel")
+def cancel_node(graph_id: int, node_id: str) -> dict:
+    return runs_service.cancel_active_run(graph_id, node_id)
+
+
 @router.get("/graphs/{graph_id}/runs/latest")
 def latest_runs(graph_id: int) -> dict:
     rows = runs_service.latest_runs_by_node(graph_id)

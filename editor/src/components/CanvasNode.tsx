@@ -16,11 +16,14 @@ import {
   IconImage,
   IconMore,
   IconPlus,
+  IconRetry,
   IconSpark,
+  IconStop,
   IconTrash,
   IconUpload,
   IconVideoBox,
 } from './icons';
+import { SafeImage } from './SafeImage';
 import { useEditorStore, type CanvasNode as CanvasNodeType } from '../store/editorStore';
 import { TypeIcon } from './typeIcons';
 
@@ -42,6 +45,8 @@ export function CanvasNode({ id, data, selected }: NodeProps<CanvasNodeType>) {
   const versions = useEditorStore((state) => state.histories[id]);
   const updateNodeData = useEditorStore((state) => state.updateNodeData);
   const requestRunNode = useEditorStore((state) => state.requestRunNode);
+  const runNode = useEditorStore((state) => state.runNode);
+  const cancelRun = useEditorStore((state) => state.cancelRun);
   const loadHistory = useEditorStore((state) => state.loadHistory);
   const deleteVersion = useEditorStore((state) => state.deleteVersion);
   const uploadIntoNode = useEditorStore((state) => state.uploadIntoNode);
@@ -404,7 +409,7 @@ export function CanvasNode({ id, data, selected }: NodeProps<CanvasNodeType>) {
                     {item.output?.kind === 'video' ? (
                       <video src={url} muted loop autoPlay playsInline preload="metadata" />
                     ) : (
-                      <img src={url} alt="" />
+                      <SafeImage src={url} alt="" />
                     )}
                   </span>
                   <span className={`version-check ${active ? 'is-on' : ''}`}>
@@ -555,22 +560,33 @@ export function CanvasNode({ id, data, selected }: NodeProps<CanvasNodeType>) {
 
           {(isGenerative || isTimeline) && (
             <>
-              <button
-                disabled={busy}
-                onClick={() => {
-                  setNodeMenu(null);
-                  void requestRunNode(id);
-                }}
-              >
-                <IconSpark size={13} />
-                {isTimeline
-                  ? status === 'succeeded'
-                    ? '重新合成'
-                    : '合成视频'
-                  : status === 'succeeded'
-                    ? '重新生成'
-                    : '生成'}
-              </button>
+              {busy ? (
+                <button
+                  onClick={() => {
+                    setNodeMenu(null);
+                    void cancelRun(id);
+                  }}
+                >
+                  <IconStop size={12} />
+                  取消生成
+                </button>
+              ) : (
+                <button
+                  onClick={() => {
+                    setNodeMenu(null);
+                    void requestRunNode(id);
+                  }}
+                >
+                  <IconSpark size={13} />
+                  {isTimeline
+                    ? status === 'succeeded'
+                      ? '重新合成'
+                      : '合成视频'
+                    : status === 'succeeded'
+                      ? '重新生成'
+                      : '生成'}
+                </button>
+              )}
               <button onClick={() => void copyPrompt()}>
                 <IconCopy size={13} />
                 复制提示词
@@ -621,7 +637,7 @@ export function CanvasNode({ id, data, selected }: NodeProps<CanvasNodeType>) {
                   preload="metadata"
                 />
               ) : (
-                <img src={previewUrl} alt={title} />
+                <SafeImage src={previewUrl} alt={title} />
               )
             ) : (
               <div className="media-frame-empty">
@@ -713,7 +729,7 @@ export function CanvasNode({ id, data, selected }: NodeProps<CanvasNodeType>) {
           (isVideo ? (
             <video className="preview" src={previewUrl} muted controls preload="metadata" />
           ) : (
-            <img className="preview" src={previewUrl} alt="生成结果" />
+            <SafeImage className="preview" src={previewUrl} alt="生成结果" />
           ))}
 
         {isAsset && !isAudio && !previewUrl && (
@@ -758,7 +774,20 @@ export function CanvasNode({ id, data, selected }: NodeProps<CanvasNodeType>) {
 
       {run?.error ? (
         <div className="node-error" title={run.error}>
-          {run.error}
+          <span className="node-error-text">{run.error}</span>
+          {isMediaGen && status === 'failed' && (
+            <button
+              className="node-retry nodrag"
+              title="重新执行本节点"
+              onClick={(event) => {
+                event.stopPropagation();
+                void runNode(id);
+              }}
+            >
+              <IconRetry size={11} />
+              重试
+            </button>
+          )}
         </div>
       ) : null}
 

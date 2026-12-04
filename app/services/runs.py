@@ -426,15 +426,31 @@ def finish_run(
     error: str | None = None,
     elapsed_ms: int | None = None,
 ) -> None:
+    # 已被取消/结束的任务不再被迟到的执行结果覆盖
     db.execute(
         """
         UPDATE sv_node_run
         SET status = %s, output = %s, error = %s, elapsed_ms = %s,
             next_poll_at = NULL, finished_at = now(), updated_at = now()
-        WHERE id = %s
+        WHERE id = %s AND status IN ('pending', 'running')
         """,
         (status, Jsonb(output) if output is not None else None, error, elapsed_ms, run_id),
     )
+
+
+def cancel_active_run(graph_id: int, node_id: str) -> dict:
+    """取消节点当前排队/执行中的任务；供应商侧任务尽力而为不阻塞。"""
+    row = db.fetch_one(
+        """
+        UPDATE sv_node_run
+        SET status = 'canceled', error = NULL, next_poll_at = NULL,
+            finished_at = now(), updated_at = now()
+        WHERE graph_id = %s AND node_id = %s AND status IN ('pending', 'running')
+        RETURNING id
+        """,
+        (graph_id, node_id),
+    )
+    return {"canceled_run_id": row["id"] if row else None}
 
 
 def _resolve_one(dep: dict):

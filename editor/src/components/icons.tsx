@@ -60,6 +60,34 @@ export function IconSettings({ size = 16, className }: IconProps) {
   );
 }
 
+/** 扳手：全局生成设置 */
+export function IconWrench({ size = 16, className }: IconProps) {
+  return (
+    <svg {...base(size)} className={className}>
+      <path d="M9.6 2.8a3.4 3.4 0 00-3.2 4.6L3 10.8a1.5 1.5 0 102.1 2.1l3.4-3.4a3.4 3.4 0 004.6-3.2c0-.4 0-.8-.1-1.2L11.4 6.7l-1.7-.4-.4-1.7 1.6-1.6c-.4-.1-.8-.2-1.3-.2z" />
+    </svg>
+  );
+}
+
+/** 停止：实心方块 */
+export function IconStop({ size = 16, className }: IconProps) {
+  return (
+    <svg {...base(size)} className={className}>
+      <rect x="4.2" y="4.2" width="7.6" height="7.6" rx="1.4" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+/** 重试：循环箭头 */
+export function IconRetry({ size = 16, className }: IconProps) {
+  return (
+    <svg {...base(size)} className={className}>
+      <path d="M13 8a5 5 0 11-1.5-3.6" />
+      <path d="M13.2 2.6v2.6h-2.6" />
+    </svg>
+  );
+}
+
 /** 收起：对角双箭头向内 */
 export function IconCollapse({ size = 16, className }: IconProps) {
   return (

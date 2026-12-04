@@ -34,13 +34,20 @@
 
 | 服务 | 端口 | 说明 | 调用方式 | 备注 |
 | --- | --- | --- | --- | --- |
-| **qwen-image2.1** | **50010**（后端） / **50011**（代理） | 图片生成 | **统一走代理 50011**，返回 PNG 流，支持 `format` 参数 | |
+| **qwen-image2.1** | **50010**（后端） / **50011**（代理） | 图片生成 | **统一走代理 50011**，返回 PNG 流，支持 `format` 参数 | ⚠️ 内存 ≥18G，与 Flux2Klein 互斥，同一时刻只能跑一个 |
 | **qwen-vl** | **50020**（后端） / **50021**（串行代理） | 图片理解 | **统一走代理 50021**，自带全局锁保证单实例串行，图片分析任务排队执行 | |
 | CosyVoice | 50000（WebUI） / 50001（API） | Fun-CosyVoice3 TTS + 声音复刻 | 仅启 API 时 `./start.sh`，同时启两者 `./start.sh all` | |
 | mlx‑audio‑plus | **58000** | Fun-CosyVoice3-0.5B-2512（MLX）纯 TTS 服务 | POST `/v1/audio/speech`，无停止脚本，端口固定 | |
 | audio-test | 8805 | `mlx_audio.server` | 临时测试用 | 测试，废弃 |
-| Flux2Klein | **8000** | Flux 2.x 本地推理（MLX / Hugging Face Inference Endpoint 后端可选） | | |
+| Flux2Klein | **8000** | Flux 2.x 本地推理（MLX / Hugging Face Inference Endpoint 后端可选） | | ⚠️ 内存 ≥18G，与 qwen-image2.1 互斥，同一时刻只能跑一个 |
 | open-harness | 无端口 | CLI 工具（`.venv/bin/oh`） | 直接命令行调用 | |
+
+### 基础工具
+
+| 工具 | 端口 | 说明 | 调用方式 | 备注 |
+| --- | --- | --- | --- | --- |
+| **FunASR** | **50030**（可选） | 中文语音识别（SenseVoiceSmall + FSMN-VAD + ct-punc） | 默认 CLI；也可启 FastAPI HTTP 服务：`GET /health`、`POST /transcribe`（multipart file 或 path） | ⚠️ 推理全程加锁，不保证并发安全 |
+| **rembg** | 无 | 图片抠图、背景移除、蒙版生成（U²-Net 系列模型） | 纯 CLI，直接命令行调用 | 纯本地推理，无网络依赖 |
 
 ### 工具 / 库目录
 
@@ -59,6 +66,16 @@
 - 服务默认不常驻。调用失败（连接被拒/超时）时先 `lsof -nP -iTCP:<PORT> -sTCP:LISTEN` 确认，未监听则进目录执行 `./start.sh`，轮询端口就绪后再重试
 - 启停配对：`./start.sh` / `./stop.sh`（CosyVoice 停时需带与启动一致的 `API_PORT` / `WEBUI_PORT`）
 - 端口段约定：本机推理服务统一落在 **5xxxx** 段
+
+### 大模型互斥（⚠️ 必须停掉对方）
+
+以下两个模型服务可用内存 ≥18G，同一时刻只能跑一个。切换时务必先停对方：
+
+| 模型 A | 模型 B | 切换操作 |
+| --- | --- | --- |
+| qwen-image2.1（图片生成） | Flux2Klein（图片生成） | 进对应目录 `./stop.sh` → 确认 `lsof -iTCP:50010 -sTCP:LISTEN` / `lsof -iTCP:8000 -sTCP:LISTEN` 无残留 → 再启目标服务 |
+
+其他模型服务（qwen-vl、CosyVoice、mlx-audio-plus、FunASR）内存占用较低，可与上表中任一模型并行运行（但 FunASR 内部加锁，自身不并发）。
 
 ## 四、Docker（/data/docker-compose.yml）
 

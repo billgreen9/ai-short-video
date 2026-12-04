@@ -18,6 +18,7 @@ import { CanvasEdge } from '../components/CanvasEdge';
 import { CanvasNode } from '../components/CanvasNode';
 import { MediaComposer } from '../components/MediaComposer';
 import { NodeRail } from '../components/NodeRail';
+import { SafeImage } from '../components/SafeImage';
 import { TopBar } from '../components/TopBar';
 import {
   IconCursor,
@@ -137,6 +138,40 @@ function Flow() {
     const timer = window.setTimeout(() => setToast(null), 4000);
     return () => window.clearTimeout(timer);
   }, [toast, setToast]);
+
+  // 画布空白处粘贴图片：上传后生成素材节点
+  useEffect(() => {
+    const onPaste = (event: ClipboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
+      const files = Array.from(event.clipboardData?.files ?? []).filter((file) =>
+        file.type.startsWith('image/'),
+      );
+      if (!files.length) return;
+      event.preventDefault();
+      void (async () => {
+        const base = screenToFlowPosition({
+          x: window.innerWidth / 2,
+          y: window.innerHeight / 2,
+        });
+        let offset = 0;
+        for (const file of files) {
+          try {
+            const result = await api.uploadAsset(file);
+            addAssetNode('image_asset', result.url, {
+              x: base.x + offset * 40,
+              y: base.y + offset * 40,
+            });
+            offset += 1;
+          } catch (error) {
+            setToast((error as Error).message);
+          }
+        }
+      })();
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [screenToFlowPosition, addAssetNode, setToast]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -593,7 +628,7 @@ function Flow() {
                         preload="metadata"
                       />
                     ) : (
-                      <img src={option.url} alt={option.label} />
+                      <SafeImage src={option.url} alt={option.label} />
                     )}
                     <span>{option.label}</span>
                   </button>
