@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from ..db.base import get_session
 from ..db.models import Asset, Character, Review, Scene, Shot, Story
-from ..domain import asset_service, audio_service, story_service
+from ..domain import asset_service, audio_service, lip_service, story_service
 from ..schemas import CreateStoryRequest, StoryDTO
 from ..workflow.starter import start_production_workflow
 
@@ -93,9 +93,17 @@ def _scene_dto(session: Session, s: Scene) -> dict[str, Any]:
     }
 
 
+def _latest_version(session: Session, story_id: int, asset_type: str, ref_id: str) -> Asset | None:
+    versions = asset_service.list_versions(session, story_id, asset_type, "shot", ref_id)
+    return versions[-1] if versions else None
+
+
 def _shot_dto(session: Session, s: Shot) -> dict[str, Any]:
     audio_versions = asset_service.list_versions(session, s.story_id, "AUDIO", "shot", s.shot_id)
     audio_asset = audio_versions[-1] if audio_versions else None
+    matte_asset = _latest_version(session, s.story_id, "MATTE", s.shot_id)
+    talk_asset = _latest_version(session, s.story_id, "TALKING", s.shot_id)
+    talk_params = (talk_asset.model_params or {}) if talk_asset else {}
     return {
         "id": s.id,
         "shot_id": s.shot_id,
@@ -117,6 +125,10 @@ def _shot_dto(session: Session, s: Shot) -> dict[str, Any]:
         "need_multi_image": s.need_multi_image,
         "needs_lipsync": s.needs_lipsync,
         "audio_asset": _asset_dto(session, audio_asset),
+        "matte_asset": _asset_dto(session, matte_asset),
+        "talk_asset": _asset_dto(session, talk_asset),
+        "talk_fallback": bool(talk_params.get("fallback")),
+        "talk_bbox": talk_params.get("bbox"),
     }
 
 
@@ -246,5 +258,19 @@ def synthesize_story_audio(story_id: int, session: Session = Depends(get_session
 @router.post("/shots/{shot_id}/audio/regenerate")
 def regenerate_shot_audio(shot_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
     outcome = audio_service.regenerate_shot_audio(session, shot_id)
+    shot = session.get(Shot, shot_id)
+    return {"outcome": outcome, "shot": _shot_dto(session, shot)}
+
+
+@router.post("/stories/{story_id}/lipsync")
+def generate_story_lipsync(story_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
+    summary = lip_service.generate_shot_lipsync(session, story_id)
+    story = session.get(Story, story_id)
+    return {"story_id": story_id, "lipsync": summary, "status": story.status if story else None}
+
+
+@router.post("/shots/{shot_id}/lipsync/regenerate")
+def regenerate_shot_lipsync(shot_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
+    outcome = lip_service.regenerate_shot_lipsync(session, shot_id)
     shot = session.get(Shot, shot_id)
     return {"outcome": outcome, "shot": _shot_dto(session, shot)}

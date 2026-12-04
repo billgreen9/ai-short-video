@@ -302,7 +302,7 @@ ProductionWorkflow
 | id                | BIGSERIAL PK |                                                                     |
 | title             | TEXT         |                                                                     |
 | raw\_text         | TEXT         | 用户原始故事                                                              |
-| status            | TEXT         | `DRAFT / PRODUCING / SCRIPT_READY / ASSETS_READY / COMPOSITION_READY / AUDIO_READY / REVIEW_FAILED / COMPLETED / FAILED / CANCELED` |
+| status            | TEXT         | `DRAFT / PRODUCING / SCRIPT_READY / ASSETS_READY / COMPOSITION_READY / AUDIO_READY / LIPSYNC_READY / REVIEW_FAILED / COMPLETED / FAILED / CANCELED` |
 | config            | JSONB        | 画幅、分辨率、画风、重试上限、停顿阈值等                                                |
 | workflow\_id      | TEXT         | Temporal 执行 ID                                                      |
 | final\_video\_url | TEXT         | 成片地址                                                                |

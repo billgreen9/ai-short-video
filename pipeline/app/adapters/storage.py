@@ -53,7 +53,7 @@ def upload_file(path: str, prefix: str | None = None) -> UploadedAsset:
         raise ModelError(f"素材上传失败 {resp.status_code}: {resp.text[:300]}")
 
     payload = resp.json()
-    direct = payload.get("url2") or payload.get("url")
+    direct = payload.get("url") or payload.get("url2")
     if not direct:
         raise ModelError("素材上传返回缺少 url")
     return UploadedAsset(

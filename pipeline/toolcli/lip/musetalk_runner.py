@@ -1,0 +1,315 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""MuseTalk-MLX 常驻口型渲染进程（必须用 conda 环境 musetalk-mlx 的解释器运行）
+
+由 app/musetalk_api.py 以 conda python 拉起，两种用法：
+
+  1) 常驻模式（默认）：从 stdin 逐行读 JSON 任务，渲染完向 stdout 写一行 JSON。
+     模型权重只在第一条任务时加载，之后所有任务复用同一份 pipe（省掉每次约 40s 的加载）。
+  2) 一次性模式 `--once --video V --audio A --out O`：等价原来 tool 目录的 run_job.py，
+     供 HTTP 服务不可用时的回退路径使用。
+
+为什么单独进程：
+  - 主程序是项目 venv（没有 mlx / musetalk_mlx），重模型只能在 conda 环境里跑；
+  - MuseTalk 的 MLX 线程在收尾时可能触发 C++ 层 abort，隔离在子进程里不会拖垮 Web 服务。
+
+任务协议（每行一个 JSON）：
+  {"cmd": "render", "video": 底片, "audio": 配音wav, "out": 输出mp4,
+   "fps": 0, "mlx_dir": 权重目录, "bbox": [x1,y1,x2,y2] 或 null}
+  {"cmd": "status"}  → {"ok": true, "loaded": 模型是否已加载}
+  {"cmd": "exit"}
+"""
+import argparse
+import json
+import logging
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+MT_DIR = Path("/Users/liuquan/tools/musetalk-mlx")
+DEFAULT_MLX_DIR = MT_DIR / "weights-mlx"
+
+logging.basicConfig(stream=sys.stderr, level=logging.INFO,
+                    format="%(asctime)s %(levelname)s %(message)s")
+log = logging.getLogger("mt-runner")
+
+_PIPE = None          # 模型权重只加载一次，所有任务共用
+_SR = 16000
+
+
+def _install_pipe_cache():
+    """把 MuseTalkSession._build_pipe 换成带缓存的版本：后续任务不再 from_pretrained。"""
+    from musetalk_mlx.pipeline.session import MuseTalkSession
+
+    orig = MuseTalkSession._build_pipe
+
+    def cached(weights_dir, mlx_dir):
+        global _PIPE
+        if _PIPE is None:
+            t0 = time.time()
+            _PIPE = orig(weights_dir, mlx_dir)
+            log.info("模型首次加载完成 %.1fs（后续任务直接复用）", time.time() - t0)
+        else:
+            log.info("复用已加载模型，跳过权重加载")
+        return _PIPE
+
+    MuseTalkSession._build_pipe = staticmethod(cached)
+
+
+@contextmanager
+def _fixed_bbox(bbox):
+    """把上游 FaceCropper 换成人工确认框，避免 DWPose 每帧重检导致嘴唇贴歪"""
+    import musetalk_mlx.pipeline.session as sess_mod
+
+    if not bbox:
+        yield
+        return
+    import cv2
+
+    base = sess_mod.FaceCropper
+    x1, y1, x2, y2 = [int(round(v)) for v in bbox]
+
+    class FixedFaceCropper(base):
+        def crop(self, frame_bgr, landmarks=None):
+            h, w = frame_bgr.shape[:2]
+            a, b = max(0, x1), max(0, y1)
+            c, d = min(w, x2), min(h, y2)
+            if c - a < self.MIN_CROP or d - b < self.MIN_CROP:
+                return self._center_crop(frame_bgr)
+            patch = cv2.resize(frame_bgr[b:d, a:c], (self.size, self.size),
+                               interpolation=cv2.INTER_AREA)
+            return patch, (a, b, c - a, d - b)
+
+    sess_mod.FaceCropper = lambda *a, **k: FixedFaceCropper(*a, **k)
+    log.info("使用人工确认裁切框 %d,%d,%d,%d", x1, y1, x2, y2)
+    try:
+        yield
+    finally:
+        sess_mod.FaceCropper = base
+
+
+def _probe_fps(path):
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0",
+         "-show_entries", "stream=r_frame_rate", "-of", "csv=p=0", path],
+        capture_output=True, text=True,
+    ).stdout.strip()
+    try:
+        num, den = out.split("/")
+        return max(1, round(int(num) / int(den)))
+    except Exception:
+        return 30
+
+
+def _valid_mp4(path):
+    r = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+         "-of", "csv=p=0", str(path)],
+        capture_output=True, text=True,
+    )
+    try:
+        return r.returncode == 0 and float(r.stdout.strip()) > 0
+    except ValueError:
+        return False
+
+
+def render(video, audio, out, fps=0, mlx_dir=None, bbox=None, crf=None, preset=None):
+    """渲染一条任务，返回结果字典。models 复用，session 每条任务独立。
+
+    crf / preset 可按任务覆盖（用于编码质量 A/B 对比），为 None 时回退到环境变量默认。
+    """
+    import librosa
+    import mlx.core as mx
+
+    mx.set_default_device(mx.gpu)
+    from musetalk_mlx import MuseTalkSession, config
+
+    _install_pipe_cache()
+
+    video, audio, out_path = str(video), str(audio), Path(out)
+    fps = fps or _probe_fps(video)
+    wav, _ = librosa.load(audio, sr=_SR)
+    audio_sec = len(wav) / _SR
+    log.info("音频 %.1fs, fps=%d, 窗口 %.0fs", audio_sec, fps, config.WINDOW_S)
+    if audio_sec < 0.5:
+        return {"ok": False, "error": f"音频太短：{audio_sec:.1f}s（至少 0.5s）"}
+
+    # 流式窗口推理只产出「满窗」的帧，结尾不足一窗的尾巴默认不渲染。
+    # 这里按音频全长算目标帧数，并在音频推完后调 end_of_stream() 把尾巴补零
+    # 到满窗，因此成片长度 = 音频长度（不再少 5s，也无需上游补静音）。
+    expected_frames = int(audio_sec * fps)
+    session = None
+    writer = None
+    ffmpeg_err = None
+    n = 0
+    started = time.time()
+    try:
+        with _fixed_bbox(bbox):
+            session = MuseTalkSession(None, video, fps=fps, mlx_dir=str(mlx_dir or DEFAULT_MLX_DIR))
+
+        def open_writer(frame):
+            nonlocal ffmpeg_err
+            h, w = frame.shape[:2]
+            ffmpeg_err = tempfile.NamedTemporaryFile(suffix="_ffmpeg_err.log", delete=False, mode="w")
+            use_preset = preset or os.environ.get("MUSETALK_PRESET", "fast")
+            use_crf = crf if crf is not None else os.environ.get("MUSETALK_CRF", "14")
+            return subprocess.Popen(
+                ["ffmpeg", "-loglevel", "warning", "-nostdin", "-y",
+                 "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{w}x{h}",
+                 "-r", str(fps), "-i", "-",
+                 "-c:v", "libx264",
+                 "-preset", str(use_preset),
+                 "-crf", str(use_crf),
+                 "-pix_fmt", "yuv420p", str(out_path)],
+                stdin=subprocess.PIPE, stderr=open(ffmpeg_err.name, "w"),
+            )
+
+        pushed = 0
+        chunk = int(4.0 * _SR)
+        stall = 0
+        flushed = False
+        while n < expected_frames:
+            want_samples = min(len(wav), int((n + 8 * fps) / fps * _SR))
+            if pushed < want_samples:
+                end = min(len(wav), max(want_samples, pushed + chunk))
+                session.push_audio(wav[pushed:end])
+                pushed = end
+            # 音频推完后持续请求 end_of_stream：它只在「缓冲区不足一窗」时补零，
+            # 缓冲区还够一窗时是 no-op。短音频（≤8s 预推提前量）会在第一帧之前就
+            # 推完全部音频，此时 flush 是 no-op；必须等第一窗被消费、剩余不足一个
+            # hop 之后再调一次才会真正补零，否则只出第一个 5s 窗口就停滞。
+            if pushed >= len(wav) and n < expected_frames:
+                try:
+                    session.end_of_stream()
+                    if not flushed:
+                        log.info("音频推完 %.2fs，开始请求 flush 尾窗", audio_sec)
+                    flushed = True
+                except Exception as e:               # noqa: BLE001
+                    log.warning("end_of_stream 失败（尾部可能少帧）: %s", e)
+            got = session.get_output_frame()
+            if got is None:
+                stall += 1
+                limit = 900 if flushed else 150          # flush 后要等补零窗口编完
+                if stall > limit:
+                    log.warning("渲染停滞 %d 次轮询，提前结束（%d/%d 帧）",
+                                stall, n, expected_frames)
+                    break
+                time.sleep(0.033)
+                continue
+            stall = 0
+            frame, pts = got
+            if writer is None:
+                writer = open_writer(frame)
+            writer.stdin.write(frame.tobytes())      # frame 已是 BGR
+            n += 1
+            if n % 100 == 0:
+                log.info("已渲染 %d 帧 pts=%.2fs", n, pts)
+    finally:
+        if writer is not None:
+            try:
+                writer.stdin.close()
+                writer.wait(timeout=60)
+            except Exception:
+                pass
+            for _ in range(50):                      # 等 ffmpeg 写完 moov
+                if out_path.exists() and _valid_mp4(out_path):
+                    break
+                time.sleep(0.2)
+
+    elapsed = round(time.time() - started, 1)
+    if not out_path.exists() or n == 0:
+        err = ""
+        try:
+            if ffmpeg_err is not None:
+                err = Path(ffmpeg_err.name).read_text(errors="ignore")[-300:]
+        except Exception:
+            pass
+        result = {"ok": False, "error": f"渲染失败（{n} 帧）{err}"}
+    else:
+        log.info("渲染完成 %d 帧 (%.1fs) -> %s，用时 %.1fs", n, n / fps, out_path, elapsed)
+        result = {"ok": True, "output": str(out_path), "frames": n,
+                  "seconds": round(n / fps, 2), "elapsed": elapsed}
+    result["loaded"] = _PIPE is not None
+
+    # 收尾放在回复之后：MuseTalk 的 MLX 线程在 close() 时可能触发 C++ abort，
+    # 即便本进程被带走，调用方也已经拿到结果（下次调用会自动重启进程）。
+    return result, session
+
+
+def _close_session(session):
+    try:
+        if session is not None:
+            session.close()
+    except Exception as e:                            # noqa: BLE001
+        log.warning("session 关闭异常: %s", e)
+
+
+def serve_resident(mlx_dir):
+    """常驻循环：逐行读任务，结果写一行 JSON 到 stdout"""
+    log.info("常驻渲染进程已就绪（模型将在第一次任务时加载）")
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            req = json.loads(line)
+        except Exception:
+            print(json.dumps({"ok": False, "error": "任务 JSON 解析失败"}), flush=True)
+            continue
+        cmd = req.get("cmd", "render")
+        if cmd == "exit":
+            break
+        if cmd == "status":
+            print(json.dumps({"ok": True, "loaded": _PIPE is not None}), flush=True)
+            continue
+        try:
+            out = render(req["video"], req["audio"], req["out"],
+                         fps=int(req.get("fps") or 0),
+                         mlx_dir=req.get("mlx_dir") or mlx_dir,
+                         bbox=req.get("bbox"),
+                         crf=req.get("crf"),
+                         preset=req.get("preset"))
+        except Exception as e:                        # noqa: BLE001
+            log.exception("渲染异常")
+            print(json.dumps({"ok": False, "error": f"渲染异常: {e}"}, ensure_ascii=False), flush=True)
+            continue
+        result, session = out
+        print(json.dumps(result, ensure_ascii=False), flush=True)
+        _close_session(session)
+    log.info("常驻渲染进程退出")
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--mlx-dir", default=str(DEFAULT_MLX_DIR))
+    p.add_argument("--once", action="store_true", help="一次性模式（回退路径）")
+    p.add_argument("--video")
+    p.add_argument("--audio")
+    p.add_argument("--out")
+    p.add_argument("--fps", type=int, default=0)
+    p.add_argument("--bbox", help="x1,y1,x2,y2")
+    p.add_argument("--crf", default=None, help="x264 crf（默认走环境变量 MUSETALK_CRF）")
+    p.add_argument("--preset", default=None, help="x264 preset（默认走环境变量 MUSETALK_PRESET）")
+    a = p.parse_args()
+
+    if a.once:
+        bbox = None
+        if a.bbox:
+            bbox = [int(round(float(v))) for v in a.bbox.split(",")]
+        result, session = render(a.video, a.audio, a.out, fps=a.fps,
+                                 mlx_dir=a.mlx_dir, bbox=bbox,
+                                 crf=a.crf, preset=a.preset)
+        print(json.dumps(result, ensure_ascii=False), flush=True)
+        _close_session(session)
+        return 0 if result.get("ok") else 1
+
+    serve_resident(a.mlx_dir)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

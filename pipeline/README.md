@@ -52,11 +52,12 @@ cd pipeline
 
 健康检查：`GET http://127.0.0.1:8012/health`
 
-## 当前阶段（Phase 4）
+## 当前阶段（Phase 5）
 
-- 建 `pl_*` 表；提交故事后经 Temporal `ProductionWorkflow` 完成「扩写剧本 → 拆分镜/角色/场景 → 角色/场景/融合图 → 镜头配音」，生图每步走审核闭环。
+- 建 `pl_*` 表；提交故事后经 Temporal `ProductionWorkflow` 完成「扩写剧本 → 拆分镜/角色/场景 → 角色/场景/融合图 → 镜头配音 → 抠图 / 唇同步」，生图每步走审核闭环。
 - 生图：FLUX / qwen-image（`IMAGE_PROVIDER` 切换），懒启动 + image 组互斥；融合图以角色标准图 + 场景底图为参考（≤4 张），资产落 `pl_asset` 并上传 asset-store，旧版本与审核记录留档。
 - 审核：qwen-vl 看图（`REVIEW_ENABLED=false` 可跳过，候选图自动通过）；不通过按意见重生成，达 `REVIEW_MAX_RETRIES` 上限置 `REVIEW_FAILED`。
 - 配音：经 video-cutter 阻塞式火山 TTS 代理（云端，不占本机模型内存）；角色音色按 `voice.voice_id` / 性别映射默认男女音色，主音色失败可兜底；音频落 `pl_asset`(AUDIO)，ffprobe 实测时长回填 `audio_duration_sec / duration_sec`，并按时长定运镜与是否需要多图变体；单镜头失败置 `FAILED`，不中断其他镜头。
-- 开发页：`http://127.0.0.1:8012/dev/`，浏览角色 / 场景 / 镜头融合图、配音播放器与时长 / 运镜，支持单张重生成图、单镜头重新配音、批量配音。
-- 抠图、唇同步、最终合成在后续 Phase 接入。
+- 抠图 / 唇同步：rembg（独立 venv 子进程，light 组）出人物 RGBA + mask + bbox，落 `MATTE`；ffmpeg 由融合图生成静态底片，MuseTalk-MLX 常驻 runner（heavy 组，串行互斥）驱动口型，落 `TALKING`。抠图失败降级整图入唇同步；唇同步失败降级静态底片视频（标记 `fallback`），不中断其他镜头。
+- 开发页：`http://127.0.0.1:8012/dev/`，浏览角色 / 场景 / 镜头融合图、配音播放器与时长 / 运镜、口型视频与降级标记，支持单张重生成图、单镜头重新配音 / 口型、批量配音 / 口型。
+- 最终合成（人头图层回贴背景、拼接、字幕、BGM、导出 MP4）在后续 Phase 接入。

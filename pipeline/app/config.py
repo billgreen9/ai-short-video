@@ -107,8 +107,17 @@ class Settings:
     flux_home: str = str(Path.home() / "tools" / "Flux2Klein")
     qwen_image_home: str = str(Path.home() / "tools" / "qwen-image2.1")
     rembg_venv_python: str = str(Path.home() / "tools" / "rembg" / ".venv" / "bin" / "python")
+    rembg_model: str = "birefnet-general"
+    rembg_model_dir: str = str(Path.home() / "tools" / "rembg" / "models")
     musetalk_conda_python: str = "/Users/liuquan/miniconda3/envs/musetalk-mlx/bin/python"
     musetalk_weights_dir: str = str(Path.home() / "tools" / "musetalk-mlx" / "weights-mlx")
+    # ---- Phase 5 抠图 / 唇同步 ----
+    lip_sync_enabled: bool = True
+    base_video_fps: int = 25
+    lipsync_timeout: int = 3600
+    matting_timeout: int = 180
+    # FLP 备用引擎（本期默认不启用，仅口型后备）
+    flp_base: str = "http://127.0.0.1:9871"
 
     extras: dict = field(default_factory=dict)
 
@@ -129,6 +138,14 @@ def _env_float(name: str, default: float) -> float:
     value = os.environ.get(name)
     try:
         return float(value) if value not in (None, "") else default
+    except ValueError:
+        return default
+
+
+def _env_int(name: str, default: int) -> int:
+    value = os.environ.get(name)
+    try:
+        return int(value) if value not in (None, "") else default
     except ValueError:
         return default
 
@@ -162,6 +179,11 @@ def load_settings() -> Settings:
         default_voice_male=_env("DEFAULT_VOICE_MALE", Settings.default_voice_male),
         default_voice_female=_env("DEFAULT_VOICE_FEMALE", Settings.default_voice_female),
         default_voice_neutral=_env("DEFAULT_VOICE_NEUTRAL", Settings.default_voice_neutral),
+        lip_sync_enabled=_env_bool("LIP_SYNC_ENABLED", Settings.lip_sync_enabled),
+        base_video_fps=_env_int("BASE_VIDEO_FPS", Settings.base_video_fps),
+        matting_timeout=_env_int("MATTING_TIMEOUT", Settings.matting_timeout),
+        lipsync_timeout=_env_int("LIPSYNC_TIMEOUT", Settings.lipsync_timeout),
+        rembg_model=_env("REMBG_MODEL", Settings.rembg_model),
         pre_roll=_env_float("PRE_ROLL", Settings.pre_roll),
         post_roll=_env_float("POST_ROLL", Settings.post_roll),
         flux_home=_env("FLUX_SERVICE_HOME", Settings.flux_home),

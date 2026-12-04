@@ -65,13 +65,21 @@ class ProductionWorkflow:
             retry_policy=ACTIVITY_RETRY,
         )
 
+        lipsync_result = await workflow.execute_activity(
+            "generate_shot_lipsync",
+            story_id,
+            start_to_close_timeout=timedelta(minutes=30),
+            retry_policy=ACTIVITY_RETRY,
+        )
+
         return {
             "story_id": story_id,
-            "status": "audio_ready",
+            "status": "lipsync_ready",
             "expand": expand_result,
             "split": split_result,
             "characters": character_result,
             "scenes": scene_result,
             "compositions": composition_result,
             "audio": audio_result,
+            "lipsync": lipsync_result,
         }
