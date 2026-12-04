@@ -45,7 +45,12 @@ from .api.routes import router as pipeline_router  # noqa: E402
 
 app.include_router(pipeline_router)
 
-# 独立开发静态页（D13，Phase 2 落地页面文件；目录已预留）
+# 独立开发静态页（D13）
 _web_dir = Path(__file__).parent / "web"
 _web_dir.mkdir(exist_ok=True)
 app.mount("/dev", StaticFiles(directory=str(_web_dir), html=True), name="dev-web")
+
+# 本地中转素材（asset-store 不可用时的回退直出）
+_media_dir = settings.media_root
+_media_dir.mkdir(parents=True, exist_ok=True)
+app.mount("/media", StaticFiles(directory=str(_media_dir)), name="media")

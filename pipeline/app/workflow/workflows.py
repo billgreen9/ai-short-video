@@ -37,9 +37,25 @@ class ProductionWorkflow:
             retry_policy=ACTIVITY_RETRY,
         )
 
+        character_result = await workflow.execute_activity(
+            "generate_character_assets",
+            story_id,
+            start_to_close_timeout=timedelta(minutes=15),
+            retry_policy=ACTIVITY_RETRY,
+        )
+
+        scene_result = await workflow.execute_activity(
+            "generate_scene_assets",
+            story_id,
+            start_to_close_timeout=timedelta(minutes=15),
+            retry_policy=ACTIVITY_RETRY,
+        )
+
         return {
             "story_id": story_id,
-            "status": "script_ready",
+            "status": "assets_ready",
             "expand": expand_result,
             "split": split_result,
+            "characters": character_result,
+            "scenes": scene_result,
         }

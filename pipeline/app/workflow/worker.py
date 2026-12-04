@@ -12,7 +12,13 @@ from temporalio.client import Client
 from temporalio.worker import Worker
 
 from ..config import settings
-from .activities import expand_story_activity, mark_story_failed_activity, split_script_activity
+from .activities import (
+    expand_story_activity,
+    generate_character_assets_activity,
+    generate_scene_assets_activity,
+    mark_story_failed_activity,
+    split_script_activity,
+)
 from .workflows import ProductionWorkflow
 
 logging.basicConfig(
@@ -35,6 +41,8 @@ async def main() -> None:
             activities=[
                 expand_story_activity,
                 split_script_activity,
+                generate_character_assets_activity,
+                generate_scene_assets_activity,
                 mark_story_failed_activity,
             ],
             activity_executor=activity_executor,

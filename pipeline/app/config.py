@@ -67,8 +67,17 @@ class Settings:
     flux_base: str = "http://127.0.0.1:8000"
     qwen_image_base: str = "http://127.0.0.1:50011"
     qwen_vl_base: str = "http://127.0.0.1:50021"
+    image_provider: str = "flux"          # flux / qwen
     image_timeout: int = 600
     image_steps: int = 4
+    image_start_wait: int = 120
+    char_size: str = "768x1024"
+    scene_size: str = "1024x768"
+
+    # ---- 审核 ----
+    review_enabled: bool = True           # false 时跳过 VL 审核，候选图自动通过
+    review_max_retries: int = 3
+    vl_model: str = "qwen-vl"
 
     # ---- 媒体 ----
     ffmpeg_bin: str = "/Users/liuquan/.local/bin/ffmpeg"
@@ -76,7 +85,6 @@ class Settings:
     ffmpeg_timeout: int = 180
 
     # ---- 阈值 ----
-    review_max_retries: int = 3
     pre_roll: float = 0.3
     post_roll: float = 0.3
     log_level: str = "INFO"
@@ -94,6 +102,13 @@ class Settings:
 def _env(name: str, default: str | None = None) -> str | None:
     value = os.environ.get(name)
     return value if value not in (None, "") else default
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    value = os.environ.get(name)
+    if value is None or value == "":
+        return default
+    return value.strip().lower() in ("1", "true", "yes", "on", "y")
 
 
 def load_settings() -> Settings:
@@ -118,6 +133,8 @@ def load_settings() -> Settings:
         flux_base=_env("FLUX_API_BASE", Settings.flux_base).rstrip("/"),
         qwen_image_base=_env("IMAGE_API_BASE", Settings.qwen_image_base).rstrip("/"),
         qwen_vl_base=_env("VL_API_BASE", Settings.qwen_vl_base).rstrip("/"),
+        image_provider=_env("IMAGE_PROVIDER", Settings.image_provider),
+        review_enabled=_env_bool("REVIEW_ENABLED", Settings.review_enabled),
         flux_home=_env("FLUX_SERVICE_HOME", Settings.flux_home),
         qwen_image_home=_env("IMAGE_SERVICE_HOME", Settings.qwen_image_home),
         log_level=_env("LOG_LEVEL", Settings.log_level),

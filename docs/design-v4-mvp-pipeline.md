@@ -302,7 +302,7 @@ ProductionWorkflow
 | id                | BIGSERIAL PK |                                                                     |
 | title             | TEXT         |                                                                     |
 | raw\_text         | TEXT         | 用户原始故事                                                              |
-| status            | TEXT         | `DRAFT / PRODUCING / SCRIPT_READY / REVIEW_FAILED / COMPLETED / FAILED / CANCELED` |
+| status            | TEXT         | `DRAFT / PRODUCING / SCRIPT_READY / ASSETS_READY / REVIEW_FAILED / COMPLETED / FAILED / CANCELED` |
 | config            | JSONB        | 画幅、分辨率、画风、重试上限、停顿阈值等                                                |
 | workflow\_id      | TEXT         | Temporal 执行 ID                                                      |
 | final\_video\_url | TEXT         | 成片地址                                                                |
@@ -485,6 +485,7 @@ media/<story_id>/
 
 
 * 最大审核重生成次数默认 **3 次**，可在 `config` 配置；达到上限：资产置 `REVIEW_FAILED`，生产任务暂停在当前阶段，保留全部版本图、审核记录、修正 Prompt，返回明确错误；**禁止无限循环**。
+* 审核可跳过：`REVIEW_ENABLED=false` 时不调 VL，候选图自动通过（`reviewer_model=skipped`，审核记录仍留档），便于本地快速出图联调；默认开启 VL 审核。
 
 * 审核 Adapter 抽象：`ReviewAdapter.review(asset_type, image_path, context) -> ReviewResult`。优先火山多模态 VL；若图片输入方式不被支持，先落规则 / 占位实现，后续替换模型不改业务流程。
 
@@ -698,8 +699,8 @@ class LipSyncService(Protocol):
 | ---------------- | --------------------------------------------------------- | -------------------------- |
 | `LlmAdapter`     | 方舟 Chat Completions（扩写 / 拆分镜 / 审核意见）；凭证读 `ai-writer/.env` | HTTP（OpenAI 兼容）            |
 | `TtsAdapter`     | 火山语音合成，经 **video-cutter 代理**新封装接口                         | HTTP 调 video-cutter        |
-| `ImageAdapter`   | FLUX 文生图 / 图生图；含 qwen-image 生图                            | HTTP 8000 / 50011，懒启动      |
-| `ReviewAdapter`  | 图片结构化审核                                                   | 火山 VL / 规则占位，可替换           |
+| `ImageAdapter`   | FLUX 文生图 / 图生图；含 qwen-image 生图                            | HTTP 8000 / 50011，懒启动，image 组互斥（Phase 2） |
+| `ReviewAdapter`  | 图片结构化审核；`REVIEW_ENABLED=false` 可跳过自动通过              | 本地 qwen-vl 50021 / 规则占位，可替换（Phase 2） |
 | `MattingAdapter` | rembg 分割 + Mask + 人脸检测                                    | 子进程，`~/tools/rembg/.venv`  |
 | `LipSyncAdapter` | 唇同步（MuseTalk 主 / FLP 备），头不动                               | 常驻子进程，conda `musetalk-mlx` |
 | `MediaAdapter`   | ffmpeg 合成 / 运镜 / 拼接 / 字幕 / 探测                             | 子进程                        |

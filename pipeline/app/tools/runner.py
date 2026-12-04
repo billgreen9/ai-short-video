@@ -15,6 +15,7 @@ import enum
 import logging
 import os
 import subprocess
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -50,7 +51,9 @@ class ToolRunner:
     """单例式 Runner；Adapter 持有 spec，通过 Runner 调用。"""
 
     def __init__(self) -> None:
-        self._group_lock: dict[ToolGroup, bool] = {g: False for g in ToolGroup}
+        self._group_lock: dict[ToolGroup, threading.Lock] = {
+            g: threading.Lock() for g in ToolGroup
+        }
 
     # ---- 探活 ----
     def health(self, spec: ToolSpec) -> bool:
@@ -62,12 +65,17 @@ class ToolRunner:
         except requests.RequestException:
             return False
 
-    # ---- 互斥钩子（Phase 2/5 补进程树关停）----
+    # ---- 互斥钩子 ----
     def acquire_group(self, group: ToolGroup) -> None:
-        """占用分组；跨组互斥在接入真实重模型进程后实现进程树关停。"""
+        """占用分组锁（进程内串行）；跨进程进程树关停在接入真实重模型进程后补齐。"""
+        self._group_lock[group].acquire()
         log.info("acquire group %s", group.value)
 
     def release_group(self, group: ToolGroup) -> None:
+        try:
+            self._group_lock[group].release()
+        except RuntimeError:
+            pass
         log.info("release group %s", group.value)
 
     # ---- 子进程包装 ----

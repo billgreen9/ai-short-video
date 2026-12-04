@@ -1,7 +1,7 @@
 """流水线 HTTP 路由。
 
-Phase 1：提交故事（启动 Temporal 工作流）、查询状态。
-资产浏览 / 手动重生成接口在 Phase 2/3 接入（见设计文档 §6.6）。
+- 提交故事（启动 Temporal 工作流）、查询状态；
+- 资产只读查询 + 手动重生成（D13 开发页数据源）。
 """
 from __future__ import annotations
 
@@ -9,17 +9,91 @@ import logging
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from ..db.base import get_session
-from ..db.models import Character, Scene, Shot, Story
-from ..domain import story_service
+from ..db.models import Asset, Character, Review, Scene, Shot, Story
+from ..domain import asset_service, story_service
 from ..schemas import CreateStoryRequest, StoryDTO
 from ..workflow.starter import start_production_workflow
 
 router = APIRouter(prefix="/api/pipeline", tags=["pipeline"])
 log = logging.getLogger(__name__)
 
+
+class RegenerateRequest(BaseModel):
+    note: str | None = None
+
+
+# ---------- 资产序列化 ----------
+
+def _review_dto(session: Session, asset: Asset) -> dict[str, Any] | None:
+    review: Review | None = asset_service.latest_review(session, asset.id)
+    if review is None:
+        return None
+    return {
+        "passed": review.passed,
+        "score": review.score,
+        "issues": review.issues,
+        "repair_suggestion": review.repair_suggestion,
+        "reviewer_model": review.reviewer_model,
+        "created_at": review.created_at.isoformat() if review.created_at else None,
+    }
+
+
+def _asset_dto(session: Session, asset: Asset | None) -> dict[str, Any] | None:
+    if asset is None:
+        return None
+    return {
+        "id": asset.id,
+        "version": asset.version,
+        "url": asset_service.asset_image_url(asset),
+        "review_status": asset.review_status,
+        "prompt": asset.prompt,
+        "repair_prompt": asset.repair_prompt,
+        "model_name": asset.model_name,
+        "review": _review_dto(session, asset),
+    }
+
+
+def _versions_dto(session: Session, story_id: int, asset_type: str, ref_type: str, ref_id: str) -> list[dict]:
+    assets = asset_service.list_versions(session, story_id, asset_type, ref_type, ref_id)
+    return [_asset_dto(session, a) for a in assets]
+
+
+def _current_asset(session: Session, asset_id: int | None) -> Asset | None:
+    if asset_id is None:
+        return None
+    return session.get(Asset, asset_id)
+
+
+def _char_dto(session: Session, c: Character) -> dict[str, Any]:
+    return {
+        "id": c.id,
+        "char_id": c.char_id,
+        "name": c.name,
+        "status": c.status,
+        "appearance": c.appearance,
+        "hairstyle": c.hairstyle,
+        "outfit": c.outfit,
+        "current_asset": _asset_dto(session, _current_asset(session, c.current_asset_id)),
+        "versions": _versions_dto(session, c.story_id, "CHARACTER", "character", c.char_id),
+    }
+
+
+def _scene_dto(session: Session, s: Scene) -> dict[str, Any]:
+    return {
+        "id": s.id,
+        "scene_id": s.scene_id,
+        "name": s.name,
+        "status": s.status,
+        "current_asset": _asset_dto(session, _current_asset(session, s.current_asset_id)),
+        "versions": _versions_dto(session, s.story_id, "SCENE", "scene", s.scene_id),
+    }
+
+
+# ---------- 故事 / 任务 ----------
 
 @router.post("/stories", response_model=StoryDTO)
 async def create_story(req: CreateStoryRequest, session: Session = Depends(get_session)) -> StoryDTO:
@@ -51,7 +125,6 @@ def get_story(story_id: int, session: Session = Depends(get_session)) -> StoryDT
 
 @router.get("/tasks")
 def list_tasks(session: Session = Depends(get_session)) -> dict[str, Any]:
-    """任务列表（D13 开发页数据源，Phase 1 先返回基础状态）。"""
     stories = session.query(Story).order_by(Story.id.desc()).limit(100).all()
     return {
         "tasks": [
@@ -70,31 +143,9 @@ def list_tasks(session: Session = Depends(get_session)) -> dict[str, Any]:
 
 @router.get("/stories/{story_id}/overview")
 def story_overview(story_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
-    """角色 / 场景 / 镜头概览（开发页数据源；Phase 2 起补充资产图与审核状态）。"""
     story = session.get(Story, story_id)
     if story is None:
         raise HTTPException(status_code=404, detail="故事不存在")
-
-    def _char(c: Character) -> dict[str, Any]:
-        return {
-            "id": c.id,
-            "char_id": c.char_id,
-            "name": c.name,
-            "status": c.status,
-            "current_asset_id": c.current_asset_id,
-            "appearance": c.appearance,
-            "hairstyle": c.hairstyle,
-            "outfit": c.outfit,
-        }
-
-    def _scene(s: Scene) -> dict[str, Any]:
-        return {
-            "id": s.id,
-            "scene_id": s.scene_id,
-            "name": s.name,
-            "status": s.status,
-            "current_asset_id": s.current_asset_id,
-        }
 
     def _shot(s: Shot) -> dict[str, Any]:
         return {
@@ -113,7 +164,43 @@ def story_overview(story_id: int, session: Session = Depends(get_session)) -> di
 
     return {
         "story": StoryDTO.model_validate(story).model_dump(),
-        "characters": [_char(c) for c in story.characters],
-        "scenes": [_scene(s) for s in story.scenes],
+        "characters": [_char_dto(session, c) for c in story.characters],
+        "scenes": [_scene_dto(session, s) for s in story.scenes],
         "shots": [_shot(s) for s in sorted(story.shots, key=lambda x: x.sequence)],
     }
+
+
+# ---------- 角色 / 场景 资产 ----------
+
+@router.get("/stories/{story_id}/characters")
+def list_characters(story_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
+    story = session.get(Story, story_id)
+    if story is None:
+        raise HTTPException(status_code=404, detail="故事不存在")
+    return {"characters": [_char_dto(session, c) for c in story.characters]}
+
+
+@router.get("/stories/{story_id}/scenes")
+def list_scenes(story_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
+    story = session.get(Story, story_id)
+    if story is None:
+        raise HTTPException(status_code=404, detail="故事不存在")
+    return {"scenes": [_scene_dto(session, s) for s in story.scenes]}
+
+
+@router.post("/characters/{character_id}/regenerate")
+def regenerate_character(
+    character_id: int, req: RegenerateRequest, session: Session = Depends(get_session)
+) -> dict[str, Any]:
+    outcome = asset_service.regenerate_character(session, character_id, req.note)
+    char = session.get(Character, character_id)
+    return {"status": outcome.status, "attempts": outcome.attempts, "character": _char_dto(session, char)}
+
+
+@router.post("/scenes/{scene_id}/regenerate")
+def regenerate_scene(
+    scene_id: int, req: RegenerateRequest, session: Session = Depends(get_session)
+) -> dict[str, Any]:
+    outcome = asset_service.regenerate_scene(session, scene_id, req.note)
+    scene = session.get(Scene, scene_id)
+    return {"status": outcome.status, "attempts": outcome.attempts, "scene": _scene_dto(session, scene)}

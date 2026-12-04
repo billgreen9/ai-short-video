@@ -12,7 +12,7 @@ from temporalio import activity
 
 from ..db.base import SessionLocal
 from ..db.models import Story
-from ..domain import story_service
+from ..domain import asset_service, story_service
 
 log = logging.getLogger(__name__)
 
@@ -47,6 +47,26 @@ def split_script_activity(story_id: int) -> dict[str, Any]:
             "scenes": len(result.scenes),
             "shots": len(result.shots),
         }
+    finally:
+        session.close()
+
+
+@activity.defn(name="generate_character_assets")
+def generate_character_assets_activity(story_id: int) -> dict[str, Any]:
+    session = _session()
+    try:
+        summary = asset_service.generate_character_assets(session, story_id)
+        return {"story_id": story_id, "characters": summary}
+    finally:
+        session.close()
+
+
+@activity.defn(name="generate_scene_assets")
+def generate_scene_assets_activity(story_id: int) -> dict[str, Any]:
+    session = _session()
+    try:
+        summary = asset_service.generate_scene_assets(session, story_id)
+        return {"story_id": story_id, "scenes": summary}
     finally:
         session.close()
 

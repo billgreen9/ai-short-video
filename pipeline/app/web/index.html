@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>pipeline 开发控制台</title>
+  <style>
+    :root {
+      --bg: #14161a; --panel: #1e2128; --line: #2c3038; --text: #e6e8ec;
+      --muted: #9aa0ab; --accent: #4f8cff; --ok: #35b36b; --warn: #e0a33e;
+      --fail: #e05c5c; --pending: #7a828f;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg); color: var(--text); display: flex; height: 100vh; }
+    aside { width: 280px; border-right: 1px solid var(--line); padding: 16px; overflow-y: auto; }
+    aside h1 { font-size: 16px; margin: 0 0 12px; }
+    .task { padding: 10px; border: 1px solid var(--line); border-radius: 8px; margin-bottom: 8px; cursor: pointer; }
+    .task.active { border-color: var(--accent); background: #1b2433; }
+    .task .title { font-size: 14px; }
+    main { flex: 1; padding: 20px; overflow-y: auto; }
+    section { margin-bottom: 28px; }
+    h2 { font-size: 15px; margin: 0 0 12px; color: var(--muted); }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 16px; }
+    .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+    .card img { width: 100%; height: 220px; object-fit: cover; background: #000; }
+    .card .body { padding: 12px; }
+    .card .name { font-size: 14px; font-weight: 600; margin-bottom: 6px; }
+    .badge { display: inline-block; font-size: 12px; padding: 2px 8px; border-radius: 10px; }
+    .READY, .APPROVED { background: rgba(53,179,107,.15); color: var(--ok); }
+    .REVIEW_FAILED, .FAILED, .REJECTED { background: rgba(224,92,92,.15); color: var(--fail); }
+    .PENDING, .CANDIDATE, .REVIEWING, .PRODUCING, .SCRIPT_READY, .ASSETS_READY { background: rgba(122,130,143,.2); color: var(--pending); }
+    .meta { font-size: 12px; color: var(--muted); margin-top: 6px; line-height: 1.6; }
+    .issues { margin: 6px 0; padding-left: 16px; color: var(--fail); font-size: 12px; }
+    .versions { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+    .versions img { width: 48px; height: 48px; border-radius: 6px; border: 1px solid var(--line); }
+    button { background: var(--accent); color: #fff; border: 0; border-radius: 8px; padding: 8px 12px;
+      font-size: 13px; cursor: pointer; margin-top: 10px; }
+    button:disabled { opacity: .5; cursor: not-allowed; }
+    .empty { color: var(--muted); font-size: 13px; }
+    .prompt { font-size: 12px; color: var(--muted); margin-top: 6px; word-break: break-word; }
+  </style>
+</head>
+<body>
+  <aside>
+    <h1>pipeline 开发控制台</h1>
+    <div id="task-list"></div>
+  </aside>
+  <main>
+    <div id="detail"><p class="empty">从左侧选择一个任务</p></div>
+  </main>
+
+  <script>
+    const state = { tasks: [], current: null };
+
+    async function api(path) {
+      const r = await fetch(path);
+      if (!r.ok) throw new Error(await r.text());
+      return r.json();
+    }
+
+    function statusBadge(s) {
+      return `<span class="badge ${s}">${s}</span>`;
+    }
+
+    function reviewBlock(asset) {
+      if (!asset) return `<p class="empty">暂无资产图</p>`;
+      const rev = asset.review;
+      let issues = '';
+      if (rev && rev.issues && rev.issues.length) {
+        issues = `<ul class="issues">${rev.issues.map(i => `<li>${i.type}: ${i.description}</li>`).join('')}</ul>`;
+      }
+      const reviewLine = rev
+        ? `<div class="meta">审核：${rev.reviewer_model} · 评分 ${rev.score} · ${rev.passed ? '通过' : '未通过'}</div>`
+        : '';
+      return `
+        <img src="${asset.url || ''}" alt="asset" onerror="this.style.opacity=.2"/>
+        <div class="body">
+          <div class="name">v${asset.version} ${statusBadge(asset.review_status)}</div>
+          ${reviewLine}
+          ${issues}
+          ${asset.prompt ? `<div class="prompt">Prompt: ${asset.prompt}</div>` : ''}
+        </div>`;
+    }
+
+    function versionsBlock(versions) {
+      if (!versions || versions.length < 2) return '';
+      const imgs = versions.map(v => `<img src="${v.url || ''}" title="v${v.version}"/>`).join('');
+      return `<div class="versions">${imgs}</div>`;
+    }
+
+    function charCard(c) {
+      return `<div class="card">
+        ${reviewBlock(c.current_asset)}
+        <div class="body">
+          <div class="name">${c.name || c.char_id} ${statusBadge(c.status)}</div>
+          <div class="meta">${c.appearance || ''} ${c.hairstyle || ''} ${c.outfit || ''}</div>
+          ${versionsBlock(c.versions)}
+          <button onclick="regenerate('character', ${c.id}, this)">重新生成</button>
+        </div>
+      </div>`;
+    }
+
+    function sceneCard(s) {
+      return `<div class="card">
+        ${reviewBlock(s.current_asset)}
+        <div class="body">
+          <div class="name">${s.name || s.scene_id} ${statusBadge(s.status)}</div>
+          ${versionsBlock(s.versions)}
+          <button onclick="regenerate('scene', ${s.id}, this)">重新生成</button>
+        </div>
+      </div>`;
+    }
+
+    async function loadTasks() {
+      const data = await api('/api/pipeline/tasks');
+      state.tasks = data.tasks;
+      const el = document.getElementById('task-list');
+      el.innerHTML = state.tasks.map(t => `
+        <div class="task ${state.current === t.id ? 'active' : ''}" onclick="selectTask(${t.id})">
+          <div class="title">${t.title || ('#' + t.id)}</div>
+          <div class="meta">${statusBadge(t.status)}</div>
+        </div>`).join('') || '<p class="empty">暂无任务</p>';
+    }
+
+    async function selectTask(id) {
+      state.current = id;
+      await loadTasks();
+      const ov = await api(`/api/pipeline/stories/${id}/overview`);
+      const chars = ov.characters.map(charCard).join('') || '<p class="empty">暂无角色</p>';
+      const scenes = ov.scenes.map(sceneCard).join('') || '<p class="empty">暂无场景</p>';
+      document.getElementById('detail').innerHTML = `
+        <section><h2>角色标准图（${ov.characters.length}）</h2><div class="grid">${chars}</div></section>
+        <section><h2>场景背景图（${ov.scenes.length}）</h2><div class="grid">${scenes}</div></section>
+        <section><h2>镜头（${ov.shots.length}，融合图 / 口型在后续阶段）</h2>
+          <div class="meta">${ov.shots.map(s => `#${s.sequence} ${s.shot_type} ${s.dialogue || s.speaker_id || ''}`).join('<br/>')}</div>
+        </section>`;
+    }
+
+    async function regenerate(kind, id, btn) {
+      btn.disabled = true;
+      btn.textContent = '生成中…';
+      try {
+        const path = kind === 'character'
+          ? `/api/pipeline/characters/${id}/regenerate`
+          : `/api/pipeline/scenes/${id}/regenerate`;
+        await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ note: null }) });
+        await selectTask(state.current);
+      } catch (e) {
+        alert('重生成失败: ' + e.message);
+        btn.disabled = false;
+        btn.textContent = '重新生成';
+      }
+    }
+
+    loadTasks();
+  </script>
+</body>
+</html>
