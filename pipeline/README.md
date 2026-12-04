@@ -1,7 +1,7 @@
 # pipeline — 短故事自动成片独立模块
 
 > 设计依据：`docs/design-v4-mvp-pipeline.md`；审计报告：`docs/phase0-audit-report.md`。
-> 本模块完全独立：自带 venv、`pl_` 表前缀，不 import 现有 `app/` 画布代码。
+> 本模块代码独立：`pl_` 表前缀，不 import 现有 `app/` 画布代码；Python 解释器与全项目共用根目录 `.venv`（外部 rembg / conda 工具环境仍各自独立）。
 
 ## 目录
 
@@ -21,17 +21,17 @@ pipeline/
 ├── toolcli/               # 子进程类工具封装脚本
 ├── media/                 # 本地中转（gitignore）
 ├── tests/
-├── .env.example
-└── requirements.txt
+└── .env.example
 ```
 
 ## 环境准备
 
+依赖统一装在工程根目录 `.venv`（见根 `requirements.txt` / `requirements-dev.txt`）：
+
 ```bash
-cd pipeline
-python3.12 -m venv .venv
-.venv/bin/pip install -r requirements.txt
-cp .env.example .env
+cd /Users/liuquan/PycharmProjects/ai-short-video
+.venv/bin/pip install -r requirements-dev.txt
+cp pipeline/.env.example pipeline/.env
 ```
 
 方舟 LLM 凭证默认从 `~/PycharmProjects/ai-writer/.env` 读取 `DOUBAO_*`，无需在本模块填写 Key。
@@ -41,11 +41,13 @@ cp .env.example .env
 依赖本机已起：PostgreSQL 5432、Temporal 7233、Redis 6379、asset-store 8083。
 
 ```bash
+cd pipeline
+
 # API 进程
-.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8012
+../.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8012
 
 # Worker 进程（另开终端）
-.venv/bin/python -m app.workflow.worker
+../.venv/bin/python -m app.workflow.worker
 ```
 
 健康检查：`GET http://127.0.0.1:8012/health`

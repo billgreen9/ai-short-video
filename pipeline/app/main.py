@@ -1,6 +1,6 @@
 """流水线 FastAPI 入口（独立进程；Temporal Worker 为另一独立进程）。
 
-启动：`pipeline/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8012`
+启动（在 `pipeline/` 目录下）：`../.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8012`
 """
 from __future__ import annotations
 

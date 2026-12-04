@@ -63,9 +63,10 @@ class Settings:
     llm_timeout: int = 120
     llm_max_retries: int = 2
 
-    # ---- 生图服务（懒启动，互斥见 ToolRunner）----
+    # ---- 生图 / 看图审核服务（懒启动，互斥见 ToolRunner，同属 image 组）----
     flux_base: str = "http://127.0.0.1:8000"
     qwen_image_base: str = "http://127.0.0.1:50011"
+    qwen_vl_base: str = "http://127.0.0.1:50021"
     image_timeout: int = 600
     image_steps: int = 4
 
@@ -116,6 +117,7 @@ def load_settings() -> Settings:
         ark_model=_env("DOUBAO_DEFAULT_MODEL", Settings.ark_model),
         flux_base=_env("FLUX_API_BASE", Settings.flux_base).rstrip("/"),
         qwen_image_base=_env("IMAGE_API_BASE", Settings.qwen_image_base).rstrip("/"),
+        qwen_vl_base=_env("VL_API_BASE", Settings.qwen_vl_base).rstrip("/"),
         flux_home=_env("FLUX_SERVICE_HOME", Settings.flux_home),
         qwen_image_home=_env("IMAGE_SERVICE_HOME", Settings.qwen_image_home),
         log_level=_env("LOG_LEVEL", Settings.log_level),

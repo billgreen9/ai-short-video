@@ -27,7 +27,7 @@ log = logging.getLogger(__name__)
 
 
 class ToolGroup(str, enum.Enum):
-    IMAGE = "image"      # FLUX + qwen-image，生图组，同组串行
+    IMAGE = "image"      # FLUX + qwen-image 生图 + qwen-vl 看图审核；同组串行，彼此不同时启动
     HEAVY = "heavy"      # MuseTalk / FLP 等重模型，与生图组互斥
     LIGHT = "light"      # rembg / ffmpeg / 云端 HTTP，自身限流
 

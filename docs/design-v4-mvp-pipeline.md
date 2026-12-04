@@ -36,7 +36,7 @@
 | 编排            | 复用现有 Redis worker 队列    | Temporal Workflow/Activity               | **采用 Temporal**（服务已在 Docker 7233 运行）；现有 worker 队列不复用、不改动                                         |
 | 配音            | 本地 CosyVoice            | 火山语音合成，本期不接 CosyVoice                    | **统一经 video-cutter 代理**转发火山 TTS；可改 video-cutter 但原接口不动；`SpeechService` 留接口，CosyVoice 后续可插拔（D2）   |
 | 审核闭环          | 未设计                     | 结构化审核 + 意见转修正 Prompt + 重生成 + 版本资产 + 重试上限 | **采纳，作为独立验收阶段**（§6）                                                                              |
-| 代码位置          | 写在 `app/` 内 pipeline 子包 | 完全独立目录，不污染其他项目                           | **独立子包**`pipeline`** + 独立 venv + **`pl_`** 表前缀**，不 import 现有画布代码（见 §11） |
+| 代码位置          | 写在 `app/` 内 pipeline 子包 | 完全独立目录，不污染其他项目                           | **独立子包**`pipeline`** + 共享工程根 `.venv` + **`pl_`** 表前缀**，不 import 现有画布代码（见 §11） |
 | ORM           | 沿用现有 psycopg 裸 SQL      | SQLAlchemy                               | 新模块用 **SQLAlchemy**（独立 metadata）；不影响现有裸 SQL 代码                                                   |
 | 媒体存储          | asset-store 8083        | 文件系统 + 资产表                               | 复用本机 **SeaweedFS / asset-store 8083**；资产元数据入库，大文件不入库、不进 Git                                      |
 | 字幕 / 音效 / BGM | 未纳入                     | 最终渲染包含                                   | 纳入 Phase 7；字幕优先用已有台词文本烧录，ASR 仅作对齐校验                                                              |
@@ -86,7 +86,8 @@
 | 能力                      | 目录 / 来源                                                                                | 运行环境                                                             | 调用方式                                   | 状态                                                                      |
 | ----------------------- | -------------------------------------------------------------------------------------- | ---------------------------------------------------------------- | -------------------------------------- | ----------------------------------------------------------------------- |
 | FLUX.2 klein 4B 生图 / 编辑 | `~/tools/Flux2Klein`                                                                   | conda `flux2`                                                    | HTTP，默认 `127.0.0.1:8000`，返回 PNG 流；按需自启 | ✅ 权重就位，核查时服务未启动（懒启动）                                                    |
-| qwen-image 生图           | 本机 qwen 代理                                                                             | conda `qwen-image21`                                             | HTTP `127.0.0.1:50011`                 | ✅ 属「生成图进程」，与 flux 同组互斥                                                  |
+| qwen-image 生图           | 本机 qwen 代理                                                                             | conda `qwen-image21`                                             | HTTP `127.0.0.1:50011`                 | ✅ 属「图像推理组」，与 flux、qwen-vl 同组互斥，彼此不同时启动                                                  |
+| qwen-vl 看图审核           | 本机 qwen-vl 代理                                                                          | conda `mlx-vlm`                                                  | HTTP `127.0.0.1:50021`（OpenAI 兼容）  | ✅ 属「图像推理组」，与生图进程互斥，不同时启动；VL 不可用时规则 / 占位兜底 |
 | 火山语音合成 TTS              | 经 **video-cutter 代理**转发；底层 `openspeech.bytedance.com`                                  | 云端，无本地模型                                                         | HTTP 调 video-cutter 新封装代理接口            | ✅ 凭证在 `video-cutter/.env`（`VOLC_API_KEY`，`seed-tts-2.0`）；本期不接 CosyVoice |
 | MuseTalk-MLX 唇同步（主）     | 代码参考 `~/PycharmProjects/digital-human`，copy 进本项目；权重 `~/tools/musetalk-mlx/weights-mlx` | conda `musetalk-mlx`                                             | 常驻子进程，stdin/stdout 逐行 JSON；未自启则拉起，崩溃自愈 | ✅ 环境与权重就位；本期只做表情 / 眼神 / 嘴动，**头部静止**                                     |
 | FasterLivePortrait（备）   | `~/PycharmProjects/FasterLivePortrait-MLX`（`api.py`）                                   | conda `fasterliveportrait-mlx`                                   | 本地 API / 子进程                           | ✅ 环境就位；本期仅作唇同步后备，不驱动头部运动                                                |
@@ -100,7 +101,7 @@
 
 * **PostgreSQL 当前未运行**：容器 `pgvector-server` 处于 `Exited (255)`，`127.0.0.1:5432` 连接被拒。Phase 0 必须先启动 / 重建 PG，确认 `short-video` 库与 `sv_*` 旧表可达；新模块使用独立前缀 `pl_`，与旧表隔离。
 
-* Python 侧：现有 `.venv` 已装 fastapi /psycopg/pydantic /redis；**未装&#x20;**`temporalio`**、**`SQLAlchemy`。这两个装进新模块的独立 venv，不污染现有 `.venv`。
+* Python 侧：工程根 `.venv` 已装 fastapi /psycopg/pydantic /redis；`temporalio`、`SQLAlchemy`、`httpx` 补充装入同一根 `.venv`（全项目单一解释器），不另建模块 venv。
 
 * **方舟 LLM 凭证来源**：从 `ai-writer`**&#x20;项目&#x20;**`.env` 读取 `DOUBAO_BASE_URL / DOUBAO_API_KEY / DOUBAO_DEFAULT_MODEL`（OpenAI 兼容 Chat Completions，当前默认模型 `doubao-seed-2-0-mini-260428`）；新模块不另存一份明文 Key，路径可配置。
 
@@ -169,9 +170,9 @@ A 用户输入故事
 
 | 编号  | 决策点       | 结论                                                                                                                          |
 | --- | --------- | --------------------------------------------------------------------------------------------------------------------------- |
-| D1  | 新模块代码位置   | 放在 `~/PycharmProjects/ai-short-video/pipeline/` 独立子包，独立 venv、独立 `pl_` 表前缀，不 import 现有 `app/`                            |
+| D1  | 新模块代码位置   | 放在 `~/PycharmProjects/ai-short-video/pipeline/` 独立子包，独立 `pl_` 表前缀，不 import 现有 `app/`；Python 解释器与全项目共享根 `.venv` |
 | D2  | 配音链路      | **统一走 video-cutter 项目代理**转发火山语音合成；可修改 video-cutter，但**原有接口尽量不动**，在其上封装新的代理接口；本期不接 CosyVoice                                 |
-| D3  | 编排引擎      | **从 Phase 1 起即采用 Temporal**（服务已运行），Python SDK `temporalio` 装入独立 venv；不自研 Redis 队列 / 状态机兜底。范本参照 `video-cutter/app/temporal/` |
+| D3  | 编排引擎      | **从 Phase 1 起即采用 Temporal**（服务已运行），Python SDK `temporalio` 装入工程根 `.venv`；不自研 Redis 队列 / 状态机兜底。范本参照 `video-cutter/app/temporal/` |
 | D4  | 数据库       | 启动现有 `pgvector-server` 容器，新建 `pl_*` 表；不依赖旧 `sv_*` 表                                                                         |
 | D5  | 审核模型      | 优先火山多模态 VL 做图审；封装 `ReviewAdapter`，接口可换；VL 不可用时先规则 / 占位                                                                      |
 | D6  | 素材存储      | 复用 asset-store 8083 / SeaweedFS；本地 `media/` 目录作中转                                                                           |
@@ -796,7 +797,7 @@ ToolRunner 统一负责重模型进程的**探活、自启动、互斥关停、�
 
 | 分组              | 成员                                                    | 说明               |
 | --------------- | ----------------------------------------------------- | ---------------- |
-| `image`（生成图组）   | FLUX 服务（8000）、qwen-image 代理（50011）                    | 二者同属生图，互斥串行      |
+| `image`（图像推理组） | FLUX 服务（8000）、qwen-image 代理（50011）、qwen-vl 看图审核代理（50021） | 生图与看图审核同属图像推理，**彼此不同时启动**，同组串行 |
 | `heavy`（其他重模型组） | MuseTalk 常驻渲染进程、FLP 进程、（本地 TTS/ASR 等按需）               | 与生图组互斥           |
 | `light`         | rembg 抠图（onnxruntime）、ffmpeg、云端 HTTP（LLM / 火山 TTS 代理） | 不强占大模型内存，按自身并发限流 |
 
@@ -806,9 +807,9 @@ ToolRunner 统一负责重模型进程的**探活、自启动、互斥关停、�
 
 1. 启动 `image` 组任一进程前：先关停 `heavy` 组所有进程（MuseTalk / FLP 等），等待端口 / 进程释放，再拉起生图服务。
 
-2. 启动 `heavy` 组任一进程前：先关停 `image` 组进程（**flux 与 qwenimage 都停**），释放内存后再拉起。
+2. 启动 `heavy` 组任一进程前：先关停 `image` 组进程（**flux、qwen-image、qwen-vl 都停**），释放内存后再拉起。
 
-3. 同组内串行：生图组同一时刻只跑一个生图服务；唇同步常驻进程单实例。
+3. 同组内串行：图像推理组同一时刻只跑一个进程（生图与看图审核也不同时）；唇同步常驻进程单实例。
 
 4. 每次关停 / 拉起都记录日志（时间、分组、PID、端口、原因）；关停走进程树优雅终止，超时再强杀。
 
@@ -892,8 +893,9 @@ FLUX 相关提示词英译后送入（复用现有英译思路，新模块内自
 ~/PycharmProjects/ai-short-video/
 ├── app/                         # 现有画布工程，本期不改
 ├── editor/                      # 现有前端，本期不改
-└── pipeline/                # 【新增】完全独立的 MVP 流水线模块
-    ├── .venv/                   # 独立虚拟环境（temporalio / sqlalchemy / fastapi / httpx ...）
+├── .venv/                       # 全项目共享虚拟环境（temporalio / sqlalchemy / fastapi / httpx ...）
+├── requirements.txt             # 全项目依赖（含 pipeline 新增依赖）
+└── pipeline/                # 【新增】代码独立的 MVP 流水线模块
     ├── config/                  # 环境变量、路径、模型名、阈值、并发槽位
     ├── app/
     │   ├── main.py              # FastAPI 入口（提交/查询/审核/取片/资产查看/手动重生成）
@@ -913,7 +915,6 @@ FLUX 相关提示词英译后送入（复用现有英译思路，新模块内自
     ├── media/                   # 本地中转（gitignore，最终入对象存储）
     ├── tests/                   # 分阶段 pytest 用例与固定验收案例
     ├── .env.example
-    ├── requirements.txt
     └── README.md
 ```
 
@@ -921,7 +922,7 @@ FLUX 相关提示词英译后送入（复用现有英译思路，新模块内自
 
 
 
-* `pipeline` 不 `import app.*`；不修改现有 `requirements.txt`；新依赖只进 `pipeline/.venv`。
+* `pipeline` 不 `import app.*`；依赖统一追加到工程根 `requirements.txt`，装入根 `.venv`，不另建模块 venv。
 
 * `video-cutter`：仅**新增**一个单音色阻塞式 TTS 代理路由，复用其 `volc_tts` 服务；原有接口、路由、表结构尽量不动。
 
@@ -947,7 +948,7 @@ FLUX 相关提示词英译后送入（复用现有英译思路，新模块内自
 
 
 
-* 搭 `pipeline` 独立 venv 与 SQLAlchemy `pl_*` 表；接入 Temporal：连接本机 7233、命名空间 / TaskQueue、独立 Worker 进程、`ProductionWorkflow` 骨架（范本照 `video-cutter/app/temporal/`）。
+* 在工程根 `.venv` 补齐 SQLAlchemy `pl_*` 表；接入 Temporal：连接本机 7233、命名空间 / TaskQueue、独立 Worker 进程、`ProductionWorkflow` 骨架（范本照 `video-cutter/app/temporal/`）。
 
 * 故事创建、扩写、拆分镜、角色 / 场景提取、JSON 校验、持久化、Prompt 管理、`LlmAdapter`；上述步骤包成 Temporal Activity，由 workflow 顺序驱动。
 
@@ -1058,7 +1059,7 @@ FLUX 多参考图融合；融合图审核与重生成；版本管理；开发页
 
 2. 先只做 **Phase 0 审计**：核对独立目录、现有代码、`~/tools` 模型、FLUX/qwen-image/MuseTalk/FLP 真实接口、方舟 LLM 凭证来源（ai-writer）、video-cutter TTS 代理、rembg 与人脸检测、ffmpeg/ASR、本机资源；产出审计报告与接口报告，**不写业务代码、不接画布、不装 / 升级已有模型环境**。
 
-3. 所有新代码放在 `pipeline/` 独立子包，独立 venv 与 `pl_` 表前缀；不 import 现有画布代码；`ai-writer` 只读凭证不改代码；`video-cutter` 仅新增 TTS 代理路由、原接口不动；业务代码不写进 `~/tools`；已有模型权重与 conda 环境不改动，新增模型按 D14 在 `~/tools` 另起目录 / 独立环境接入。
+3. 所有新代码放在 `pipeline/` 独立子包，`pl_` 表前缀、共享根 `.venv`；不 import 现有画布代码；`ai-writer` 只读凭证不改代码；`video-cutter` 仅新增 TTS 代理路由、原接口不动；业务代码不写进 `~/tools`；已有模型权重与 conda 环境不改动，新增模型按 D14 在 `~/tools` 另起目录 / 独立环境接入。
 
 4. 开发可视化页（D13）由 `pipeline` FastAPI 托管静态页，只做资产浏览 + 手动重生成 / 替换；不接现有 `editor/` 画布，不做编辑器。
 

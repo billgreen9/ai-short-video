@@ -1,6 +1,6 @@
 """Temporal Worker：独立进程运行。
 
-启动：`pipeline/.venv/bin/python -m app.workflow.worker`
+启动（在 `pipeline/` 目录下）：`../.venv/bin/python -m app.workflow.worker`
 """
 from __future__ import annotations
 
