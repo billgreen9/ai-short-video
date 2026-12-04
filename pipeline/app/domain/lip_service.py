@@ -161,7 +161,10 @@ def _process_shot(
         lip_error = "lip_sync_disabled"
     else:
         try:
-            res = lipsync.lipsync(base_mp4, audio_local, talking_mp4, bbox=bbox)
+            # rembg 的 bbox 是整个人物级包围盒，不是紧人脸框；默认不交回 runner，
+            # 由 DWPose 关键点逐帧检测紧人脸裁切框（见 config.lipsync_use_person_bbox）。
+            face_bbox = bbox if settings.lipsync_use_person_bbox else None
+            res = lipsync.lipsync(base_mp4, audio_local, talking_mp4, bbox=face_bbox)
             log.info("镜头 %s 唇同步完成 %s", shot.shot_id, res.output)
         except Exception as exc:  # noqa: BLE001  降级静态底片
             log.warning("镜头 %s 唇同步失败，降级静态底片: %s", shot.shot_id, exc)

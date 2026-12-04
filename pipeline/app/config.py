@@ -118,6 +118,9 @@ class Settings:
     matting_timeout: int = 180
     # FLP 备用引擎（本期默认不启用，仅口型后备）
     flp_base: str = "http://127.0.0.1:9871"
+    # 是否把 rembg 人物包围盒当作 MuseTalk 固定人脸裁切框；默认关闭，
+    # 交 DWPose 关键点逐帧检测紧人脸框（rembg 盒是整个人物级，不是人脸级）。
+    lipsync_use_person_bbox: bool = False
 
     # ---- Phase 7 最终渲染 ----
     render_width: int = 640
@@ -196,6 +199,7 @@ def load_settings() -> Settings:
         default_voice_female=_env("DEFAULT_VOICE_FEMALE", Settings.default_voice_female),
         default_voice_neutral=_env("DEFAULT_VOICE_NEUTRAL", Settings.default_voice_neutral),
         lip_sync_enabled=_env_bool("LIP_SYNC_ENABLED", Settings.lip_sync_enabled),
+        lipsync_use_person_bbox=_env_bool("LIPSYNC_USE_PERSON_BBOX", Settings.lipsync_use_person_bbox),
         base_video_fps=_env_int("BASE_VIDEO_FPS", Settings.base_video_fps),
         matting_timeout=_env_int("MATTING_TIMEOUT", Settings.matting_timeout),
         lipsync_timeout=_env_int("LIPSYNC_TIMEOUT", Settings.lipsync_timeout),
