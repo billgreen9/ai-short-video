@@ -10,8 +10,10 @@ from app.config import settings
 def test_static_filter_normalizes_without_zoom(tmp_path: Path):
     out = str(tmp_path / "clip.mp4")
     vf = MediaAdapter._build_video_filter("static", None, out)
-    assert "scale=" in vf
-    assert "pad=" in vf
+    assert f"scale={settings.render_width}:{settings.render_height}" in vf
+    # 16 对齐的生图略大于目标，多余像素裁掉而不是加黑边
+    assert "crop=" in vf
+    assert "pad=" not in vf
     assert "zoompan" not in vf
     assert "drawtext" not in vf
 

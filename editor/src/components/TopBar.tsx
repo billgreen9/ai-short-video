@@ -6,16 +6,19 @@ import { useEditorStore } from '../store/editorStore';
 import {
   IconChevronDown,
   IconHistory,
+  IconImage,
   IconLayers,
   IconPanel,
   IconPlus,
   IconSearch,
   IconShare,
+  IconSpark,
+  IconVideoBox,
   IconWrench,
   IconX,
 } from './icons';
 import { SafeImage } from './SafeImage';
-import { SettingsDialog } from './SettingsDialog';
+import { ImageSettingsDialog, LlmSettingsDialog, VideoSettingsDialog } from './SettingsDialog';
 import { TypeIcon } from './typeIcons';
 
 const SAVE_LABEL: Record<string, string> = {
@@ -245,11 +248,22 @@ export function TopBar() {
   const [anchor, setAnchor] = useState<MenuAnchor>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsMenuOpen, setSettingsMenuOpen] = useState(false);
+  const [settingsDialog, setSettingsDialog] = useState<'image' | 'video' | 'llm' | null>(null);
   const [pendingDelete, setPendingDelete] = useState<GraphSummary | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const historyRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLDivElement>(null);
+  const settingsRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!settingsMenuOpen) return;
+    const onDown = (event: MouseEvent) => {
+      if (!settingsRef.current?.contains(event.target as Node)) setSettingsMenuOpen(false);
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [settingsMenuOpen]);
 
   useEffect(() => {
     if (!anchor) return;
@@ -367,17 +381,50 @@ export function TopBar() {
       </div>
 
       <div className="tb-right">
-        <button
-          className={`icon-btn ${settingsOpen ? 'active' : ''}`}
-          title="生成默认设置（图片 / 视频模型与尺寸）"
-          onClick={() => {
-            setSettingsOpen(true);
-            setSearchOpen(false);
-            setHistoryOpen(false);
-          }}
-        >
-          <IconWrench size={15} />
-        </button>
+        <div className="settings-wrap" ref={settingsRef}>
+          <button
+            className={`icon-btn ${settingsMenuOpen || settingsDialog ? 'active' : ''}`}
+            title="生成默认设置（图片 / 视频 / 大模型）"
+            onClick={() => {
+              setSettingsMenuOpen((open) => !open);
+              setSearchOpen(false);
+              setHistoryOpen(false);
+            }}
+          >
+            <IconWrench size={15} />
+          </button>
+          {settingsMenuOpen && (
+            <div className="settings-menu">
+              <button
+                onClick={() => {
+                  setSettingsMenuOpen(false);
+                  setSettingsDialog('image');
+                }}
+              >
+                <IconImage size={13} />
+                图片默认设置
+              </button>
+              <button
+                onClick={() => {
+                  setSettingsMenuOpen(false);
+                  setSettingsDialog('video');
+                }}
+              >
+                <IconVideoBox size={13} />
+                视频默认设置
+              </button>
+              <button
+                onClick={() => {
+                  setSettingsMenuOpen(false);
+                  setSettingsDialog('llm');
+                }}
+              >
+                <IconSpark size={13} />
+                大模型设置
+              </button>
+            </div>
+          )}
+        </div>
         <div className="search-wrap" ref={searchRef}>
           <button
             className={`icon-btn ${searchOpen ? 'active' : ''}`}
@@ -413,7 +460,15 @@ export function TopBar() {
         <div className="avatar" title="本地单用户">SV</div>
       </div>
 
-      {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
+      {settingsDialog === 'image' && (
+        <ImageSettingsDialog onClose={() => setSettingsDialog(null)} />
+      )}
+      {settingsDialog === 'video' && (
+        <VideoSettingsDialog onClose={() => setSettingsDialog(null)} />
+      )}
+      {settingsDialog === 'llm' && (
+        <LlmSettingsDialog onClose={() => setSettingsDialog(null)} />
+      )}
 
       {pendingDelete && (
         <div className="modal-mask" onClick={() => setPendingDelete(null)}>

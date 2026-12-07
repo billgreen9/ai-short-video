@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 from ..adapters.media import MediaAdapter
 from ..adapters.storage import download_url, upload_file
 from ..common.errors import ModelError, NotFound
-from ..config import settings
+from ..config import parse_size, settings
 from ..db.models import Asset, Shot, Story
 from .asset_service import _ensure_local, _next_version
 
@@ -110,6 +110,8 @@ def _render_one_shot(
 
     talking = _latest_asset(session, story.id, "TALKING", "shot", shot.shot_id)
     comp = session.get(Asset, shot.current_asset_id) if shot.current_asset_id else None
+    if comp is None or comp.asset_type != "COMPOSITION":
+        comp = _latest_asset(session, story.id, "COMPOSITION", "shot", shot.shot_id)
 
     source_video: str | None = None
     source_image: str | None = None
@@ -118,10 +120,10 @@ def _render_one_shot(
     if talking is not None:
         source_video = _local_or_download(session, talking)
         source_ids.append(talking.id)
-    if source_video is None and comp is not None:
+    if comp is not None:
         source_image = _ensure_local(session, comp)
-        source_ids.append(comp.id)
-
+        if source_image:
+            source_ids.append(comp.id)
     if source_video is None and source_image is None:
         return {"shot_id": shot.shot_id, "status": "PENDING", "reason": "no_source"}
 
@@ -137,21 +139,44 @@ def _render_one_shot(
                 audio_local = None
 
     duration = shot.duration_sec or shot.audio_duration_sec or settings.silent_shot_duration
+    if talking is not None:
+        # 口型视频可能比预估时长长，取两者较大值保证嘴型跑完
+        duration = max(float(duration), float((talking.model_params or {}).get("duration_sec") or 0.0))
     motion = shot.camera_motion or "static"
     subtitle = shot.dialogue if (shot.dialogue or "").strip() else None
 
     clip_version = _next_version(session, story.id, "CLIP", "shot", shot.shot_id)
     clip_path = _media_path(story.id, "clips", shot.shot_id, clip_version, "clip.mp4")
 
-    media.render_clip(
-        source_path=source_video or source_image or "",
-        source_is_video=source_video is not None,
-        audio_path=audio_local,
-        duration=float(duration),
-        motion=motion,
-        subtitle=subtitle,
-        out_path=clip_path,
+    box = shot.bust_box or {}
+    overlay = (
+        source_video is not None
+        and source_image is not None
+        and int(box.get("w") or 0) > 0
+        and int(box.get("h") or 0) > 0
     )
+    if overlay:
+        # 说话区只占画面一块：胸像视频回贴到融合底图，人物身形/背景保持审核过的定稿
+        media.render_composite_clip(
+            base_image_path=source_image,
+            overlay_video_path=source_video,
+            box=(int(box["x"]), int(box["y"]), int(box["w"]), int(box["h"])),
+            canvas=parse_size(settings.comp_size),
+            audio_path=audio_local,
+            duration=float(duration),
+            subtitle=subtitle,
+            out_path=clip_path,
+        )
+    else:
+        media.render_clip(
+            source_path=source_video or source_image or "",
+            source_is_video=source_video is not None,
+            audio_path=audio_local,
+            duration=float(duration),
+            motion=motion,
+            subtitle=subtitle,
+            out_path=clip_path,
+        )
 
     try:
         uploaded = upload_file(clip_path)
@@ -170,12 +195,42 @@ def _render_one_shot(
             "duration_sec": round(float(duration), 3),
             "motion": motion,
             "subtitle": subtitle,
-            "source": "talking" if source_video else "composition",
+            "source": "composite" if overlay else ("talking" if source_video else "composition"),
+            "bust_box": dict(box) if overlay else {},
         },
         source_asset_ids=source_ids,
     )
     shot.status = "READY"
     return {"shot_id": shot.shot_id, "status": "READY", "clip": clip_path}
+
+
+def render_shot(session: Session, shot_id: int, force: bool = True) -> dict:
+    """单镜头成片（人工「重做这个镜头」入口，只烧这一个 ffmpeg）。"""
+    shot = session.get(Shot, shot_id)
+    if shot is None:
+        raise NotFound(f"镜头不存在: {shot_id}")
+    story = session.get(Story, shot.story_id)
+    if story is None:
+        raise NotFound(f"故事不存在: {shot.story_id}")
+    outcome = _render_one_shot(session, story=story, shot=shot, media=MediaAdapter(), force=force)
+    session.commit()
+    return outcome
+
+
+def render_story_clips(session: Session, story_id: int, force: bool = False) -> dict:
+    """整阶段逐镜头出片（不拼接）：MATERIALS 阶段只备剪映素材，成片由人工在剪映完成。"""
+    story = session.get(Story, story_id)
+    if story is None:
+        raise NotFound(f"故事不存在: {story_id}")
+    media = MediaAdapter()
+    summary: dict[str, str] = {}
+    ready = 0
+    for shot in sorted(story.shots, key=lambda x: x.sequence):
+        outcome = _render_one_shot(session, story=story, shot=shot, media=media, force=force)
+        summary[shot.shot_id] = outcome["status"]
+        ready += 1 if outcome.get("clip") else 0
+    session.commit()
+    return {"story_id": story_id, "clips": summary, "ready": ready, "total": len(summary)}
 
 
 def render_story(session: Session, story_id: int, force: bool = False) -> dict:

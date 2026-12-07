@@ -591,10 +591,12 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
       params.size = IMAGE_SIZES[settings.imageRatio]?.includes(settings.imageSize)
         ? settings.imageSize
         : pickImageSize(settings.imageRatio, settings.imageSize);
+      params.llmModel = settings.imageLlmModel;
     } else if (kind === 'video_gen') {
       params.engine = settings.videoEngine;
       params.ratio = settings.videoRatio;
       params.duration = settings.videoDuration;
+      params.llmModel = settings.videoLlmModel;
       const resolutions = VIDEO_RESOLUTIONS[settings.videoEngine] ?? VIDEO_RESOLUTIONS.ffmpeg;
       params.resolution = resolutions.includes(settings.videoResolution)
         ? settings.videoResolution

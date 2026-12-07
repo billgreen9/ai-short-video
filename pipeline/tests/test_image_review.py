@@ -39,7 +39,7 @@ def test_character_prompt_contains_desc():
     assert "老板" in prompt
     assert "短寸头" in prompt
     assert "保持方脸" in prompt
-    assert "realistic" in prompt.lower()
+    assert "anime" in prompt.lower()
 
 
 def test_scene_prompt_no_people():
@@ -60,4 +60,15 @@ def test_composition_prompt():
     prompt = build_composition_prompt(shot, "街边水果摊", ["顾客", "老板"])
     assert "顾客" in prompt and "老板" in prompt
     assert "街边水果摊" in prompt
-    assert "reference portraits" in prompt
+    assert "reference portrait" in prompt
+    assert "Exactly one character in frame" in prompt
+
+
+def test_speaking_shot_reserves_lipsync_area():
+    shot = SimpleNamespace(
+        visual_description="老板抬头", background_description="摊位", composition="近景",
+        action="招呼", expression="热情", emotion="开心", dialogue="来啦？里边请！",
+    )
+    prompt = build_composition_prompt(shot, "街边水果摊", ["老板"])
+    assert "mouth clearly visible" in prompt
+    assert "bust area can be cropped" in prompt

@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Voice Picker Test</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; padding: 20px; background: #0d1117; color: #c9d1d9; }
+    .card { background: #161b22; border: 1px solid #30363d; border-radius: 6px; padding: 16px; margin-bottom: 16px; }
+    .kv { display: grid; grid-template-columns: 80px 1fr; gap: 8px; align-items: center; margin-bottom: 8px; }
+    .kv b { font-size: 13px; color: #8b949e; }
+    .chip { display: inline-block; padding: 2px 8px; border-radius: 12px; font-size: 11px; background: #1f6feb33; color: #58a6ff; }
+    .chip.ok { background: #238636; color: #fff; }
+    button { padding: 4px 12px; font-size: 12px; border: 1px solid #30363d; background: #21262d; color: #c9d1d9; border-radius: 4px; cursor: pointer; }
+    button:hover { background: #30363d; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .muted { color: #8b949e; font-size: 12px; }
+    input, textarea { background: #0d1117; border: 1px solid #30363d; color: #c9d1d9; padding: 4px 8px; font-size: 12px; border-radius: 4px; }
+    #voice-picker-container { margin-top: 16px; }
+  </style>
+</head>
+<body>
+  <h1>Voice Picker 组件测试</h1>
+
+  <div class="card">
+    <div class="kv">
+      <b>角色</b>
+      <span>李法官 (c1)</span>
+    </div>
+    <div class="kv">
+      <b>特征</b>
+      <span>中年男性，方脸，短发</span>
+    </div>
+    <div id="voice-picker-container"></div>
+  </div>
+
+  <div id="debug" style="margin-top: 20px; padding: 12px; background: #161b22; border: 1px solid #30363d; border-radius: 6px; font-size: 11px; font-family: monospace;">
+    <div>Debug: 等待组件加载...</div>
+  </div>
+
+  <script type="module">
+    // 模拟 React 组件的简化版本，用于测试 API 和 UI 逻辑
+    const API_BASE = '/api/pipeline';
+
+    async function fetchVoices() {
+      const resp = await fetch(API_BASE + '/voices');
+      return resp.json();
+    }
+
+    async function previewVoice(voiceType) {
+      const resp = await fetch(API_BASE + '/voices/preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ voice_type: voiceType, text: '你好，我是这个角色的专属配音。' })
+      });
+      return resp.json();
+    }
+
+    async function updateCharacterVoice(characterId, voice) {
+      const resp = await fetch(API_BASE + '/characters/' + characterId, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ voice })
+      });
+      return resp.json();
+    }
+
+    // 测试数据
+    const character = {
+      id: 16,
+      char_id: 'c1',
+      name: '李法官',
+      voice: { gender: '男', pitch: '中低音', speed: '适中', voice_id: '' }
+    };
+
+    let currentVoiceId = character.voice.voice_id || '';
+    let volcanoVoices = [];
+    let customVoices = [];
+
+    async function init() {
+      const debug = document.getElementById('debug');
+      debug.innerHTML = '<div>加载音色列表...</div>';
+
+      try {
+        const data = await fetchVoices();
+        volcanoVoices = data.volcano || [];
+        customVoices = data.custom || [];
+        debug.innerHTML = `<div>✓ 加载成功: ${volcanoVoices.length} 个火山音色, ${customVoices.length} 个自定义音色</div>`;
+        renderVoicePicker();
+      } catch (e) {
+        debug.innerHTML = `<div style="color: #f85149;">✗ 加载失败: ${e.message}</div>`;
+      }
+    }
+
+    function renderVoicePicker() {
+      const container = document.getElementById('voice-picker-container');
+      const currentVoice = volcanoVoices.find(v => v.voice_type === currentVoiceId);
+
+      let html = '<div class="kv"><b>配音</b><span>';
+      if (currentVoice) {
+        html += `<span class="chip ok">${currentVoice.name}</span> `;
+        html += `<button onclick="showVoiceList()">更换</button> `;
+        html += `<button onclick="clearVoice()">清除</button>`;
+      } else {
+        html += `<span class="muted">未选择</span> `;
+        html += `<button onclick="showVoiceList()">选择配音</button>`;
+      }
+      html += '</span></div>';
+      container.innerHTML = html;
+    }
+
+    window.showVoiceList = function() {
+      const container = document.getElementById('voice-picker-container');
+      let html = '<div style="margin-top: 12px; border: 1px solid #30363d; border-radius: 6px; padding: 12px; background: #0d1117;">';
+      html += '<div style="margin-bottom: 8px; font-size: 12px; color: #8b949e;">火山音色 (' + volcanoVoices.length + ')</div>';
+      html += '<div style="max-height: 300px; overflow-y: auto;">';
+
+      volcanoVoices.slice(0, 20).forEach(v => {
+        const isSelected = v.voice_type === currentVoiceId;
+        html += `<div style="display: flex; justify-content: space-between; align-items: center; padding: 6px; margin-bottom: 4px; background: ${isSelected ? '#1f6feb33' : '#161b22'}; border-radius: 4px;">`;
+        html += `<div><div style="font-size: 12px;">${v.name}</div><div class="muted">${v.gender === 'male' ? '男' : v.gender === 'female' ? '女' : v.gender} · ${v.voice_type}</div></div>`;
+        html += `<div><button onclick="previewVoice('${v.voice_type}')">▶</button> <button onclick="selectVoice('${v.voice_type}')" ${isSelected ? 'disabled' : ''}>${isSelected ? '✓' : '选'}</button></div>`;
+        html += '</div>';
+      });
+
+      if (volcanoVoices.length > 20) {
+        html += `<div class="muted" style="text-align: center; padding: 8px;">... 还有 ${volcanoVoices.length - 20} 个音色</div>`;
+      }
+
+      html += '</div></div>';
+      container.innerHTML += html;
+    };
+
+    window.selectVoice = async function(voiceType) {
+      const debug = document.getElementById('debug');
+      debug.innerHTML = '<div>更新配音...</div>';
+
+      try {
+        const voice = { ...character.voice, voice_id: voiceType };
+        const result = await updateCharacterVoice(character.id, voice);
+        currentVoiceId = voiceType;
+        character.voice = result.voice;
+        debug.innerHTML = `<div style="color: #3fb950;">✓ 配音已更新: ${result.voice.voice_id}</div>`;
+        renderVoicePicker();
+      } catch (e) {
+        debug.innerHTML = `<div style="color: #f85149;">✗ 更新失败: ${e.message}</div>`;
+      }
+    };
+
+    window.clearVoice = async function() {
+      const debug = document.getElementById('debug');
+      debug.innerHTML = '<div>清除配音...</div>';
+
+      try {
+        const voice = { ...character.voice, voice_id: '' };
+        const result = await updateCharacterVoice(character.id, voice);
+        currentVoiceId = '';
+        character.voice = result.voice;
+        debug.innerHTML = `<div style="color: #3fb950;">✓ 配音已清除</div>`;
+        renderVoicePicker();
+      } catch (e) {
+        debug.innerHTML = `<div style="color: #f85149;">✗ 清除失败: ${e.message}</div>`;
+      }
+    };
+
+    window.previewVoice = async function(voiceType) {
+      const debug = document.getElementById('debug');
+      debug.innerHTML = '<div>生成预览...</div>';
+
+      try {
+        const result = await previewVoice(voiceType);
+        if (result.url) {
+          debug.innerHTML = `<div style="color: #3fb950;">✓ 预览已生成</div><audio src="${result.url}" controls style="width: 100%; margin-top: 8px;"></audio>`;
+        } else {
+          debug.innerHTML = `<div style="color: #d29922;">⚠ 预览生成中（TTS 服务可能较慢）</div>`;
+        }
+      } catch (e) {
+        debug.innerHTML = `<div style="color: #f85149;">✗ 预览失败: ${e.message}</div>`;
+      }
+    };
+
+    init();
+  </script>
+</body>
+</html>

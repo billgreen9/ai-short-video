@@ -14,6 +14,7 @@ from .providers import (
     image_flux,
     image_minimax,
     image_qwen,
+    text_ark,
     video_ark,
     video_ffmpeg,
     video_flux,
@@ -175,12 +176,18 @@ def _run_image(run: dict, inputs: dict) -> tuple[dict, str]:
         image_ark.generate(prompt, size, out_path, ref_urls)
         provider = "ark"
     else:
-        # flux 支持多张参考图做多图参考；中文提示词在 provider 内转为英文
+        # flux 支持多张参考图做多图参考；中文提示词在 provider 内转为英文（可用节点指定的大模型）
         ref_paths = [
             _download(url, os.path.join(work_dir, f"reference_{index}.png"))
             for index, url in enumerate(ref_urls)
         ]
-        image_flux.generate(prompt, size, out_path, ref_paths=ref_paths)
+        image_flux.generate(
+            prompt,
+            size,
+            out_path,
+            ref_paths=ref_paths,
+            llm_model=str(params.get("llmModel") or "").strip() or None,
+        )
         provider = "flux"
     meta = storage.probe_media(out_path)
     uploaded = storage.upload_file(out_path)
@@ -244,8 +251,12 @@ def _run_video(run: dict, inputs: dict) -> tuple[dict, str]:
     elif engine == "flux":
         if not prompt:
             raise ProviderError("提示词为空，请填写提示词或连接文本节点")
+        # Flux 对英文提示词更稳定；沿用视频大模型配置做翻译
+        prompt_en = text_ark.translate_with_fallback(
+            prompt, str(params.get("llmModel") or "").strip() or None
+        )
         video_flux.generate(
-            prompt=prompt,
+            prompt=prompt_en,
             source_path=source_path,
             out_path=out_path,
             size=size,

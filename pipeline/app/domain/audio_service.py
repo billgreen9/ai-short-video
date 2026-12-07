@@ -57,6 +57,17 @@ def _resolve_voice(char: Character | None) -> tuple[str, str]:
     return (preferred or fallback), gender
 
 
+def _voice_method(char: Character | None) -> str:
+    """返回配音方式：volcano / cosyvoice_zero_shot。"""
+    if char is None:
+        return "volcano"
+    voice = char.voice or {}
+    method = str(voice.get("voice_method") or "volcano").strip().lower()
+    if method in ("cosyvoice", "cosyvoice_zero_shot", "zero_shot", "clone"):
+        return "cosyvoice_zero_shot"
+    return "volcano"
+
+
 # ---------- 时长 / 运镜决策（设计 §7.6）----------
 
 def _decide_motion(audio_duration: float, has_dialogue: bool) -> tuple[str, bool]:
@@ -77,6 +88,19 @@ def _record_audio_asset(
     result: SpeechResult,
 ) -> Asset:
     version = _next_version(session, story_id, "AUDIO", "shot", shot.shot_id)
+    model_name = "volc-tts" if result.method == "volcano" else "cosyvoice"
+    model_params = {
+        "speaker": result.speaker,
+        "voice_name": result.voice_name,
+        "sample_rate": result.sample_rate,
+        "channels": result.channels,
+        "duration_sec": result.duration_sec,
+        "fallback": result.fallback,
+        "method": result.method,
+    }
+    if result.method == "volcano":
+        model_params["speech_rate"] = settings.tts_speech_rate
+        model_params["loudness_rate"] = settings.tts_loudness_rate
     asset = Asset(
         story_id=story_id,
         asset_type="AUDIO",
@@ -84,17 +108,8 @@ def _record_audio_asset(
         ref_id=shot.shot_id,
         version=version,
         url=result.url,
-        model_name="volc-tts",
-        model_params={
-            "speaker": result.speaker,
-            "voice_name": result.voice_name,
-            "sample_rate": result.sample_rate,
-            "channels": result.channels,
-            "duration_sec": result.duration_sec,
-            "fallback": result.fallback,
-            "speech_rate": settings.tts_speech_rate,
-            "loudness_rate": settings.tts_loudness_rate,
-        },
+        model_name=model_name,
+        model_params=model_params,
         source_asset_ids=[],
         review_status="APPROVED",
     )
@@ -133,26 +148,51 @@ def _produce_shot_audio(
     if not force and shot.audio_url and shot.status == "READY":
         return {"shot_id": shot.shot_id, "status": "READY", "reason": "reused"}
 
-    voice_type, gender, _speaker = _voice_for_shot(session, story, shot)
-    fallback_voice = _default_voice(gender)
-    allow_fallback = settings.tts_voice_fallback and voice_type != fallback_voice
+    char_map = {c.char_id: c for c in story.characters}
+    speaker = char_map.get(shot.speaker_id or "")
+    method = _voice_method(speaker)
 
-    last_exc: Exception | None = None
     result: SpeechResult | None = None
-    # 第一次：主音色；失败且允许兜底时，换默认音色再试一次。
-    for attempt_voice in ([voice_type, fallback_voice] if allow_fallback else [voice_type]):
+    last_exc: Exception | None = None
+
+    if method == "cosyvoice_zero_shot":
+        # CosyVoice 零样本克隆
+        voice_config = speaker.voice or {} if speaker else {}
+        prompt_wav_path = str(voice_config.get("clone_audio_path") or "").strip()
+        prompt_text = str(voice_config.get("clone_text") or "").strip()
+
+        if not prompt_wav_path:
+            log.error("镜头 %s 配音方式=cosyvoice_zero_shot 但缺少 clone_audio_path", shot.shot_id)
+            shot.status = "FAILED"
+            session.commit()
+            return {"shot_id": shot.shot_id, "status": "FAILED", "error": "缺少克隆参考音频路径"}
+
         try:
-            result = adapter.synthesize(text, attempt_voice, title=shot.shot_id)
-            result.fallback = attempt_voice != voice_type
-            break
-        except Exception as exc:  # noqa: BLE001  记录后尝试兜底
+            result = adapter.synthesize_zero_shot(
+                text, prompt_wav_path, prompt_text, title=shot.shot_id
+            )
+        except Exception as exc:
             last_exc = exc
-            log.warning("镜头 %s 音色 %s 合成失败: %s", shot.shot_id, attempt_voice, exc)
+            log.error("镜头 %s CosyVoice 合成失败: %s", shot.shot_id, exc)
+    else:
+        # 火山 TTS
+        voice_type, gender, _speaker = _voice_for_shot(session, story, shot)
+        fallback_voice = _default_voice(gender)
+        allow_fallback = settings.tts_voice_fallback and voice_type != fallback_voice
+
+        for attempt_voice in ([voice_type, fallback_voice] if allow_fallback else [voice_type]):
+            try:
+                result = adapter.synthesize(text, attempt_voice, title=shot.shot_id)
+                result.fallback = attempt_voice != voice_type
+                break
+            except Exception as exc:  # noqa: BLE001
+                last_exc = exc
+                log.warning("镜头 %s 音色 %s 合成失败: %s", shot.shot_id, attempt_voice, exc)
 
     if result is None:
         shot.status = "FAILED"
         session.commit()
-        log.error("镜头 %s 配音失败（含兜底）: %s", shot.shot_id, last_exc)
+        log.error("镜头 %s 配音失败: %s", shot.shot_id, last_exc)
         return {"shot_id": shot.shot_id, "status": "FAILED", "error": str(last_exc)[:300]}
 
     audio_asset = _record_audio_asset(session, story_id=story.id, shot=shot, result=result)

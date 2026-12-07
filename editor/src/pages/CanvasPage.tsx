@@ -315,7 +315,7 @@ function Flow() {
             nodeColor="#3d4c74"
             nodeStrokeColor="#5b6b9c"
             position="bottom-left"
-            style={{ bottom: 12, left: leftPanelOpen ? leftPanelWidth + 56 : 62 }}
+            style={{ bottom: 62, left: leftPanelOpen ? leftPanelWidth + 52 : 10 }}
             onNodeClick={(_event, node) => {
               selectNodes([node.id]);
               void fitView({ nodes: [{ id: node.id }], padding: 1.5, duration: 300 });
@@ -331,7 +331,10 @@ function Flow() {
         </div>
       )}
 
-      <div className="canvas-toolbar">
+      <div
+        className="canvas-toolbar"
+        style={{ left: leftPanelOpen ? leftPanelWidth + 52 : 10 }}
+      >
         <button
           className={showMiniMap ? '' : 'active'}
           title={

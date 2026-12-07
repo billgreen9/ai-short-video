@@ -1,22 +1,14 @@
 # V4 短故事自动成片 MVP —— 完整可执行计划与设计文档
 
 > 状态：
->
 > **核心决策已确认（§3），待启动 Phase 0 环境审计**
->
 > 。本文整合「本机已有工程事实」与外部架构分析，作为 Phase 0 之后全部开发的唯一依据。
 > 关联文档：
->
 > `docs/design.md`
->
 > 、
->
 > `docs/design-v2-image-video.md`
->
 > （现有画布工程，本期不改）、
->
 > `docs/design-v3-story-to-shot-video.md`
->
 > （早期流水线设想，部分结论已被本文取代）。
 > 本机事实核查时间：2026-12-03。
 
@@ -30,16 +22,16 @@
 
 
 
-| 维度            | V3 早期设想                 | 外部分析                                     | 本文采纳结论                                                                                           |
-| ------------- | ----------------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| 维度            | V3 早期设想                 | 外部分析                                     | 本文采纳结论                                                                                         |
+| ------------- | ----------------------- | ---------------------------------------- | ---------------------------------------------------------------------------------------------- |
 | 前端 / 画布       | 扩展现有 React Flow 节点图     | 不接画布，后端 API / CLI / 测试脚本验证               | **不接现有画布**。`editor/` 与节点图代码一律不动；另起一个**独立轻量开发页**用于查看角色 / 场景 / 融合图等资产并手动触发重生成（见 D13），不复用、不改造现有画布 |
-| 编排            | 复用现有 Redis worker 队列    | Temporal Workflow/Activity               | **采用 Temporal**（服务已在 Docker 7233 运行）；现有 worker 队列不复用、不改动                                         |
-| 配音            | 本地 CosyVoice            | 火山语音合成，本期不接 CosyVoice                    | **统一经 video-cutter 代理**转发火山 TTS；可改 video-cutter 但原接口不动；`SpeechService` 留接口，CosyVoice 后续可插拔（D2）   |
-| 审核闭环          | 未设计                     | 结构化审核 + 意见转修正 Prompt + 重生成 + 版本资产 + 重试上限 | **采纳，作为独立验收阶段**（§6）                                                                              |
-| 代码位置          | 写在 `app/` 内 pipeline 子包 | 完全独立目录，不污染其他项目                           | **独立子包**`pipeline`** + 共享工程根 `.venv` + **`pl_`** 表前缀**，不 import 现有画布代码（见 §11） |
-| ORM           | 沿用现有 psycopg 裸 SQL      | SQLAlchemy                               | 新模块用 **SQLAlchemy**（独立 metadata）；不影响现有裸 SQL 代码                                                   |
-| 媒体存储          | asset-store 8083        | 文件系统 + 资产表                               | 复用本机 **SeaweedFS / asset-store 8083**；资产元数据入库，大文件不入库、不进 Git                                      |
-| 字幕 / 音效 / BGM | 未纳入                     | 最终渲染包含                                   | 纳入 Phase 7；字幕优先用已有台词文本烧录，ASR 仅作对齐校验                                                              |
+| 编排            | 复用现有 Redis worker 队列    | Temporal Workflow/Activity               | **采用 Temporal**（服务已在 Docker 7233 运行）；现有 worker 队列不复用、不改动                                       |
+| 配音            | 本地 CosyVoice            | 火山语音合成，本期不接 CosyVoice                    | **统一经 video-cutter 代理**转发火山 TTS；可改 video-cutter 但原接口不动；`SpeechService` 留接口，CosyVoice 后续可插拔（D2） |
+| 审核闭环          | 未设计                     | 结构化审核 + 意见转修正 Prompt + 重生成 + 版本资产 + 重试上限 | **采纳，作为独立验收阶段**（§6）                                                                            |
+| 代码位置          | 写在 `app/` 内 pipeline 子包 | 完全独立目录，不污染其他项目                           | **独立子包**`pipeline`\*\* + 共享工程根 `.venv` + `pl_` 表前缀 \*\*，不 import 现有画布代码（见 §11）                 |
+| ORM           | 沿用现有 psycopg 裸 SQL      | SQLAlchemy                               | 新模块用 **SQLAlchemy**（独立 metadata）；不影响现有裸 SQL 代码                                                 |
+| 媒体存储          | asset-store 8083        | 文件系统 + 资产表                               | 复用本机 **SeaweedFS / asset-store 8083**；资产元数据入库，大文件不入库、不进 Git                                    |
+| 字幕 / 音效 / BGM | 未纳入                     | 最终渲染包含                                   | 纳入 Phase 7；字幕优先用已有台词文本烧录，ASR 仅作对齐校验                                                            |
 
 ### 0.1 本期明确不做
 
@@ -63,7 +55,11 @@
 
 ## 1. 现状审计（实测事实，Phase 0 复核基线）
 
-> 本机各服务端口 / 状态以 `docs/local-services.md` 为准；本节为设计时点快照，Phase 0 以该清单 + 实测复核。
+> 本机各服务端口 / 状态以 
+>
+> `docs/local-services.md`
+>
+>  为准；本节为设计时点快照，Phase 0 以该清单 + 实测复核。
 
 ### 1.1 运行中的服务（Docker / 本机）
 
@@ -86,8 +82,8 @@
 | 能力                      | 目录 / 来源                                                                                | 运行环境                                                             | 调用方式                                   | 状态                                                                      |
 | ----------------------- | -------------------------------------------------------------------------------------- | ---------------------------------------------------------------- | -------------------------------------- | ----------------------------------------------------------------------- |
 | FLUX.2 klein 4B 生图 / 编辑 | `~/tools/Flux2Klein`                                                                   | conda `flux2`                                                    | HTTP，默认 `127.0.0.1:8000`，返回 PNG 流；按需自启 | ✅ 权重就位，核查时服务未启动（懒启动）                                                    |
-| qwen-image 生图           | 本机 qwen 代理                                                                             | conda `qwen-image21`                                             | HTTP `127.0.0.1:50011`                 | ✅ 属「图像推理组」，与 flux、qwen-vl 同组互斥，彼此不同时启动                                                  |
-| qwen-vl 看图审核           | 本机 qwen-vl 代理                                                                          | conda `mlx-vlm`                                                  | HTTP `127.0.0.1:50021`（OpenAI 兼容）  | ✅ 属「图像推理组」，与生图进程互斥，不同时启动；VL 不可用时规则 / 占位兜底 |
+| qwen-image 生图           | 本机 qwen 代理                                                                             | conda `qwen-image21`                                             | HTTP `127.0.0.1:50011`                 | ✅ 属「图像推理组」，与 flux、qwen-vl 同组互斥，彼此不同时启动                                  |
+| qwen-vl 看图审核            | 本机 qwen-vl 代理                                                                          | conda `mlx-vlm`                                                  | HTTP `127.0.0.1:50021`（OpenAI 兼容）      | ✅ 属「图像推理组」，与生图进程互斥，不同时启动；VL 不可用时规则 / 占位兜底                               |
 | 火山语音合成 TTS              | 经 **video-cutter 代理**转发；底层 `openspeech.bytedance.com`                                  | 云端，无本地模型                                                         | HTTP 调 video-cutter 新封装代理接口            | ✅ 凭证在 `video-cutter/.env`（`VOLC_API_KEY`，`seed-tts-2.0`）；本期不接 CosyVoice |
 | MuseTalk-MLX 唇同步（主）     | 代码参考 `~/PycharmProjects/digital-human`，copy 进本项目；权重 `~/tools/musetalk-mlx/weights-mlx` | conda `musetalk-mlx`                                             | 常驻子进程，stdin/stdout 逐行 JSON；未自启则拉起，崩溃自愈 | ✅ 环境与权重就位；本期只做表情 / 眼神 / 嘴动，**头部静止**                                     |
 | FasterLivePortrait（备）   | `~/PycharmProjects/FasterLivePortrait-MLX`（`api.py`）                                   | conda `fasterliveportrait-mlx`                                   | 本地 API / 子进程                           | ✅ 环境就位；本期仅作唇同步后备，不驱动头部运动                                                |
@@ -101,7 +97,7 @@
 
 * **PostgreSQL 当前未运行**：容器 `pgvector-server` 处于 `Exited (255)`，`127.0.0.1:5432` 连接被拒。Phase 0 必须先启动 / 重建 PG，确认 `short-video` 库与 `sv_*` 旧表可达；新模块使用独立前缀 `pl_`，与旧表隔离。
 
-* Python 侧：工程根 `.venv` 已装 fastapi /psycopg/pydantic /redis；`temporalio`、`SQLAlchemy`、`httpx` 补充装入同一根 `.venv`（全项目单一解释器），不另建模块 venv。
+* Python 侧：工程根 `.venv` 已装 fastapi /psycopg/pydantic/redis；`temporalio`、`SQLAlchemy`、`httpx` 补充装入同一根 `.venv`（全项目单一解释器），不另建模块 venv。
 
 * **方舟 LLM 凭证来源**：从 `ai-writer`**&#x20;项目&#x20;**`.env` 读取 `DOUBAO_BASE_URL / DOUBAO_API_KEY / DOUBAO_DEFAULT_MODEL`（OpenAI 兼容 Chat Completions，当前默认模型 `doubao-seed-2-0-mini-260428`）；新模块不另存一份明文 Key，路径可配置。
 
@@ -168,22 +164,22 @@ A 用户输入故事
 
 
 
-| 编号  | 决策点       | 结论                                                                                                                          |
-| --- | --------- | --------------------------------------------------------------------------------------------------------------------------- |
-| D1  | 新模块代码位置   | 放在 `~/PycharmProjects/ai-short-video/pipeline/` 独立子包，独立 `pl_` 表前缀，不 import 现有 `app/`；Python 解释器与全项目共享根 `.venv` |
-| D2  | 配音链路      | **统一走 video-cutter 项目代理**转发火山语音合成；可修改 video-cutter，但**原有接口尽量不动**，在其上封装新的代理接口；本期不接 CosyVoice                                 |
-| D3  | 编排引擎      | **从 Phase 1 起即采用 Temporal**（服务已运行），Python SDK `temporalio` 装入工程根 `.venv`；不自研 Redis 队列 / 状态机兜底。范本参照 `video-cutter/app/temporal/` |
-| D4  | 数据库       | 启动现有 `pgvector-server` 容器，新建 `pl_*` 表；不依赖旧 `sv_*` 表                                                                         |
-| D5  | 审核模型      | 优先火山多模态 VL 做图审；封装 `ReviewAdapter`，接口可换；VL 不可用时先规则 / 占位                                                                      |
-| D6  | 素材存储      | 复用 asset-store 8083 / SeaweedFS；本地 `media/` 目录作中转                                                                           |
-| D7  | 方舟 LLM 凭证 | **从&#x20;**`ai-writer`**&#x20;项目读取** `.env` 中的 `DOUBAO_*`，不重复登记明文 Key                                                       |
-| D8  | 唇同步实现     | 参考 `digital-human` 项目，相关代码 copy 到本项目；**本期只做表情、眼神、嘴动，头部不动**；子进程调用，未启动则自启                                                     |
-| D9  | 进程互斥      | ToolRunner 统一管理自启动与互斥：生成图前停掉其他重模型进程；跑其他模型前停掉生成图进程（flux + qwenimage），详见 §9.4                                                 |
-| D10 | 抠图环境      | rembg **已安装**于 `~/tools/rembg/.venv`，直接复用，不再新建环境                                                                            |
-| D11 | 画面风格      | 第一期**真人写实**；角色图 / 场景图 / 融合图与唇同步均按真人脸处理，不生成动漫 / 卡通 / 3D/Q 版形象                                                                |
-| D12 | Git 分支    | 本期改造的**全部代码、配置、脚本、依赖、迁移与文档改动**都在 `story` 分支开发，**暂不合并回&#x20;**`main`；`main` 保持基线不动，本期不发起合并到 `main` 的 PR/merge                |
-| D13 | 开发可视化页   | 提供一个**独立开发页面模块**（不接现有 React Flow 画布）：按任务 / 角色 / 场景 / 镜头查看角色标准图、场景背景图、融合图、抠图 / 口型结果等资产与审核状态；支持对单张图 / 单个场景**手动触发重生成**。MVP 阶段重生成后**直接替换**当前资产指向（新版本入库，`current_asset_id` 指向新图），旧版本与审核记录仍留档；页面为轻量静态页 + 后端只读 / 重生成接口，不做可视化编辑器 |
-| D14 | 模型扩展目录   | 已有模型权重与 conda 环境保持不动；后续如需新增生图 / 唇同步 / 审核等模型，可在 `~/tools` 下新建目录与独立环境，经 Adapter + ToolRunner 接入，不污染已有环境 |
+| 编号  | 决策点       | 结论                                                                                                                                                                                                                       |
+| --- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| D1  | 新模块代码位置   | 放在 `~/PycharmProjects/ai-short-video/pipeline/` 独立子包，独立 `pl_` 表前缀，不 import 现有 `app/`；Python 解释器与全项目共享根 `.venv`                                                                                                           |
+| D2  | 配音链路      | **统一走 video-cutter 项目代理**转发火山语音合成；可修改 video-cutter，但**原有接口尽量不动**，在其上封装新的代理接口；本期不接 CosyVoice                                                                                                                              |
+| D3  | 编排引擎      | **从 Phase 1 起即采用 Temporal**（服务已运行），Python SDK `temporalio` 装入工程根 `.venv`；不自研 Redis 队列 / 状态机兜底。范本参照 `video-cutter/app/temporal/`                                                                                          |
+| D4  | 数据库       | 启动现有 `pgvector-server` 容器，新建 `pl_*` 表；不依赖旧 `sv_*` 表                                                                                                                                                                      |
+| D5  | 审核模型      | 优先火山多模态 VL 做图审；封装 `ReviewAdapter`，接口可换；VL 不可用时先规则 / 占位                                                                                                                                                                   |
+| D6  | 素材存储      | 复用 asset-store 8083 / SeaweedFS；本地 `media/` 目录作中转                                                                                                                                                                        |
+| D7  | 方舟 LLM 凭证 | **从&#x20;**`ai-writer`**&#x20;项目读取** `.env` 中的 `DOUBAO_*`，不重复登记明文 Key                                                                                                                                                    |
+| D8  | 唇同步实现     | 参考 `digital-human` 项目，相关代码 copy 到本项目；**本期只做表情、眼神、嘴动，头部不动**；子进程调用，未启动则自启                                                                                                                                                  |
+| D9  | 进程互斥      | ToolRunner 统一管理自启动与互斥：生成图前停掉其他重模型进程；跑其他模型前停掉生成图进程（flux + qwenimage），详见 §9.4                                                                                                                                              |
+| D10 | 抠图环境      | rembg **已安装**于 `~/tools/rembg/.venv`，直接复用，不再新建环境                                                                                                                                                                         |
+| D11 | 画面风格      | 第一期**真人写实**；角色图 / 场景图 / 融合图与唇同步均按真人脸处理，不生成动漫 / 卡通 / 3D/Q 版形象                                                                                                                                                             |
+| D12 | Git 分支    | 本期改造的**全部代码、配置、脚本、依赖、迁移与文档改动**都在 `story` 分支开发，**暂不合并回&#x20;**`main`；`main` 保持基线不动，本期不发起合并到 `main` 的 PR/merge                                                                                                             |
+| D13 | 开发可视化页    | 提供一个**独立开发页面模块**（不接现有 React Flow 画布）：按任务 / 角色 / 场景 / 镜头查看角色标准图、场景背景图、融合图、抠图 / 口型结果等资产与审核状态；支持对单张图 / 单个场景**手动触发重生成**。MVP 阶段重生成后**直接替换**当前资产指向（新版本入库，`current_asset_id` 指向新图），旧版本与审核记录仍留档；页面为轻量静态页 + 后端只读 / 重生成接口，不做可视化编辑器 |
+| D14 | 模型扩展目录    | 已有模型权重与 conda 环境保持不动；后续如需新增生图 / 唇同步 / 审核等模型，可在 `~/tools` 下新建目录与独立环境，经 Adapter + ToolRunner 接入，不污染已有环境                                                                                                                    |
 
 > 后续任一决策调整，只影响对应 adapter / 配置，不动业务流程骨架。
 
@@ -283,30 +279,26 @@ ProductionWorkflow
 
 ## 5. 数据模型（PostgreSQL，前缀 `pl_`）
 
-> 元数据入库；媒体文件只存 
->
+> 元数据入库；媒体文件只存
 > `file_path / url`
->
-> 。所有表含 
->
+> 。所有表含
 > `created_at / updated_at`
->
 > 。
 
 ### 5.1 `pl_story` 故事主表
 
 
 
-| 字段                | 类型           | 说明                                                                  |
-| ----------------- | ------------ | ------------------------------------------------------------------- |
-| id                | BIGSERIAL PK |                                                                     |
-| title             | TEXT         |                                                                     |
-| raw\_text         | TEXT         | 用户原始故事                                                              |
+| 字段                | 类型           | 说明                                                                                                                                                  |
+| ----------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| id                | BIGSERIAL PK |                                                                                                                                                     |
+| title             | TEXT         |                                                                                                                                                     |
+| raw\_text         | TEXT         | 用户原始故事                                                                                                                                              |
 | status            | TEXT         | `DRAFT / PRODUCING / SCRIPT_READY / ASSETS_READY / COMPOSITION_READY / AUDIO_READY / LIPSYNC_READY / REVIEW_FAILED / COMPLETED / FAILED / CANCELED` |
-| config            | JSONB        | 画幅、分辨率、画风、重试上限、停顿阈值等                                                |
-| workflow\_id      | TEXT         | Temporal 执行 ID                                                      |
-| final\_video\_url | TEXT         | 成片地址                                                                |
-| error             | TEXT         | 最新错误                                                                |
+| config            | JSONB        | 画幅、分辨率、画风、重试上限、停顿阈值等                                                                                                                                |
+| workflow\_id      | TEXT         | Temporal 执行 ID                                                                                                                                      |
+| final\_video\_url | TEXT         | 成片地址                                                                                                                                                |
+| error             | TEXT         | 最新错误                                                                                                                                                |
 
 ### 5.2 `pl_script` 剧本
 
@@ -323,16 +315,16 @@ ProductionWorkflow
 
 
 
-| 字段                                                                  | 说明                                         |
-| ------------------------------------------------------------------- | ------------------------------------------ |
-| id / story\_id                                                      |                                            |
-| char\_id                                                            | 业务稳定 ID（`c1`…），全流程复用                       |
-| name / age / appearance / face / hairstyle / outfit / body / traits | 外貌设定                                       |
-| personality / speaking\_style                                       | 性格、说话风格                                    |
-| voice                                                               | JSONB：gender /pitch/speed /voice\_id/ 参考音频 |
-| portrait\_prompt                                                    | 标准图 Prompt（中 / 英）                          |
-| status                                                              | `PENDING / READY / REVIEW_FAILED`          |
-| current\_asset\_id                                                  | 当前通过审核的标准图资产 ID                            |
+| 字段                                                                  | 说明                                        |
+| ------------------------------------------------------------------- | ----------------------------------------- |
+| id / story\_id                                                      |                                           |
+| char\_id                                                            | 业务稳定 ID（`c1`…），全流程复用                      |
+| name / age / appearance / face / hairstyle / outfit / body / traits | 外貌设定                                      |
+| personality / speaking\_style                                       | 性格、说话风格                                   |
+| voice                                                               | JSONB：gender /pitch/speed/voice\_id/ 参考音频 |
+| portrait\_prompt                                                    | 标准图 Prompt（中 / 英）                         |
+| status                                                              | `PENDING / READY / REVIEW_FAILED`         |
+| current\_asset\_id                                                  | 当前通过审核的标准图资产 ID                           |
 
 ### 5.4 `pl_scene` 场景
 
@@ -417,14 +409,10 @@ media/<story_id>/
 ```
 
 > 旧版本一律保留，不删除、不覆盖；
->
 > `.gitignore`
->
->  排除整个 
->
+> 排除整个
 > `media/`
->
->  与模型权重。
+> 与模型权重。
 
 
 
@@ -485,6 +473,7 @@ media/<story_id>/
 
 
 * 最大审核重生成次数默认 **3 次**，可在 `config` 配置；达到上限：资产置 `REVIEW_FAILED`，生产任务暂停在当前阶段，保留全部版本图、审核记录、修正 Prompt，返回明确错误；**禁止无限循环**。
+
 * 审核可跳过：`REVIEW_ENABLED=false` 时不调 VL，候选图自动通过（`reviewer_model=skipped`，审核记录仍留档），便于本地快速出图联调；默认开启 VL 审核。
 
 * 审核 Adapter 抽象：`ReviewAdapter.review(asset_type, image_path, context) -> ReviewResult`。优先火山多模态 VL；若图片输入方式不被支持，先落规则 / 占位实现，后续替换模型不改业务流程。
@@ -505,19 +494,36 @@ media/<story_id>/
 
 ### 6.6 开发可视化页与手动重生成（D13）
 
-- **定位**：一个独立的轻量开发页面，由 `pipeline` 的 FastAPI 直接托管静态文件（路由如 `/dev`），**不接现有 `editor/` 与 React Flow 画布**；仅本机开发用，不做登录鉴权，不做可视化编辑器 / 局部重绘 / 参数面板。
-- **页面内容**：
-  - 任务列表：故事标题、当前阶段、整体状态。
-  - 选中任务后分栏展示：**角色**（标准图、版本号、审核状态、审核意见、原始 / 修正 Prompt）、**场景**（背景图、状态）、**镜头**（融合图、抠图结果、口型视频缩略、配音时长）。
-  - 每张资产图支持放大查看；历史版本可列表查看（只读）。
-- **只读接口**（`api/`）：
-  - `GET /api/pipeline/tasks`：任务列表与状态。
-  - `GET /api/pipeline/tasks/{id}/characters`、`/scenes`、`/shots`：返回各资产图片 URL、当前版本、`review_status`、`issues`、`prompt / repair_prompt`。
-  - 图片经资产存储 / 本地 `media/` 出可访问 URL，不把大文件塞进接口 JSON。
-- **手动重生成接口**：`POST /api/pipeline/assets/{asset_id}/regenerate`（或按 `char_id / scene_id / shot_id + asset_type` 定位），可带可选备注并入修正 Prompt。
-  - **MVP 直接替换**：复用对应生成 Activity（角色标准图 / 场景背景图 / 融合图）走一遍「生成 → 审核」闭环；新版本入库后，把对应 `current_asset_id` 指向新图；**旧版本图与审核记录仍保留留档**，不物理删除。
-  - 重生成仍受 §6.4 最大重试次数与互斥约束；页面按钮置进行态，前端轮询状态刷新结果。
-- **边界**：页面只做「看 + 触发重生成 / 替换」，不做台词改写、不做画面拖拽编辑、不做多版本对比择优落库（本期默认通过审核即替换当前版本）。
+
+
+* **定位**：一个独立的轻量开发页面，由 `pipeline` 的 FastAPI 直接托管静态文件（路由如 `/dev`），**不接现有&#x20;**`editor/`**&#x20;与 React Flow 画布**；仅本机开发用，不做登录鉴权，不做可视化编辑器 / 局部重绘 / 参数面板。
+
+* **页面内容**：
+
+
+  * 任务列表：故事标题、当前阶段、整体状态。
+
+  * 选中任务后分栏展示：**角色**（标准图、版本号、审核状态、审核意见、原始 / 修正 Prompt）、**场景**（背景图、状态）、**镜头**（融合图、抠图结果、口型视频缩略、配音时长）。
+
+  * 每张资产图支持放大查看；历史版本可列表查看（只读）。
+
+* **只读接口**（`api/`）：
+
+
+  * `GET /api/pipeline/tasks`：任务列表与状态。
+
+  * `GET /api/pipeline/tasks/{id}/characters`、`/scenes`、`/shots`：返回各资产图片 URL、当前版本、`review_status`、`issues`、`prompt / repair_prompt`。
+
+  * 图片经资产存储 / 本地 `media/` 出可访问 URL，不把大文件塞进接口 JSON。
+
+* **手动重生成接口**：`POST /api/pipeline/assets/{asset_id}/regenerate`（或按 `char_id / scene_id / shot_id + asset_type` 定位），可带可选备注并入修正 Prompt。
+
+
+  * **MVP 直接替换**：复用对应生成 Activity（角色标准图 / 场景背景图 / 融合图）走一遍「生成 → 审核」闭环；新版本入库后，把对应 `current_asset_id` 指向新图；**旧版本图与审核记录仍保留留档**，不物理删除。
+
+  * 重生成仍受 §6.4 最大重试次数与互斥约束；页面按钮置进行态，前端轮询状态刷新结果。
+
+* **边界**：页面只做「看 + 触发重生成 / 替换」，不做台词改写、不做画面拖拽编辑、不做多版本对比择优落库（本期默认通过审核即替换当前版本）。
 
 
 
@@ -695,16 +701,16 @@ class LipSyncService(Protocol):
 
 
 
-| Adapter          | 职责                                                        | 本期实现                       |
-| ---------------- | --------------------------------------------------------- | -------------------------- |
-| `LlmAdapter`     | 方舟 Chat Completions（扩写 / 拆分镜 / 审核意见）；凭证读 `ai-writer/.env` | HTTP（OpenAI 兼容）            |
-| `TtsAdapter`     | 火山语音合成，经 **video-cutter 代理**新封装接口                         | HTTP 调 video-cutter        |
+| Adapter          | 职责                                                        | 本期实现                                     |
+| ---------------- | --------------------------------------------------------- | ---------------------------------------- |
+| `LlmAdapter`     | 方舟 Chat Completions（扩写 / 拆分镜 / 审核意见）；凭证读 `ai-writer/.env` | HTTP（OpenAI 兼容）                          |
+| `TtsAdapter`     | 火山语音合成，经 **video-cutter 代理**新封装接口                         | HTTP 调 video-cutter                      |
 | `ImageAdapter`   | FLUX 文生图 / 图生图；含 qwen-image 生图                            | HTTP 8000 / 50011，懒启动，image 组互斥（Phase 2） |
-| `ReviewAdapter`  | 图片结构化审核；`REVIEW_ENABLED=false` 可跳过自动通过              | 本地 qwen-vl 50021 / 规则占位，可替换（Phase 2） |
-| `MattingAdapter` | rembg 分割 + Mask + 人脸检测                                    | 子进程，`~/tools/rembg/.venv`  |
-| `LipSyncAdapter` | 唇同步（MuseTalk 主 / FLP 备），头不动                               | 常驻子进程，conda `musetalk-mlx` |
-| `MediaAdapter`   | ffmpeg 合成 / 运镜 / 拼接 / 字幕 / 探测                             | 子进程                        |
-| `AsrAdapter`     | 音频对齐校验（可选）                                                | funasr 50030               |
+| `ReviewAdapter`  | 图片结构化审核；`REVIEW_ENABLED=false` 可跳过自动通过                    | 本地 qwen-vl 50021 / 规则占位，可替换（Phase 2）     |
+| `MattingAdapter` | rembg 分割 + Mask + 人脸检测                                    | 子进程，`~/tools/rembg/.venv`                |
+| `LipSyncAdapter` | 唇同步（MuseTalk 主 / FLP 备），头不动                               | 常驻子进程，conda `musetalk-mlx`               |
+| `MediaAdapter`   | ffmpeg 合成 / 运镜 / 拼接 / 字幕 / 探测                             | 子进程                                      |
+| `AsrAdapter`     | 音频对齐校验（可选）                                                | funasr 50030                             |
 
 ### 8.2 ToolRunner 统一执行契约
 
@@ -796,11 +802,11 @@ ToolRunner 统一负责重模型进程的**探活、自启动、互斥关停、�
 
 
 
-| 分组              | 成员                                                    | 说明               |
-| --------------- | ----------------------------------------------------- | ---------------- |
-| `image`（图像推理组） | FLUX 服务（8000）、qwen-image 代理（50011）、qwen-vl 看图审核代理（50021） | 生图与看图审核同属图像推理，**彼此不同时启动**，同组串行 |
-| `heavy`（其他重模型组） | MuseTalk 常驻渲染进程、FLP 进程、（本地 TTS/ASR 等按需）               | 与生图组互斥           |
-| `light`         | rembg 抠图（onnxruntime）、ffmpeg、云端 HTTP（LLM / 火山 TTS 代理） | 不强占大模型内存，按自身并发限流 |
+| 分组              | 成员                                                       | 说明                             |
+| --------------- | -------------------------------------------------------- | ------------------------------ |
+| `image`（图像推理组）  | FLUX 服务（8000）、qwen-image 代理（50011）、qwen-vl 看图审核代理（50021） | 生图与看图审核同属图像推理，**彼此不同时启动**，同组串行 |
+| `heavy`（其他重模型组） | MuseTalk 常驻渲染进程、FLP 进程、（本地 TTS/ASR 等按需）                  | 与生图组互斥                         |
+| `light`         | rembg 抠图（onnxruntime）、ffmpeg、云端 HTTP（LLM / 火山 TTS 代理）    | 不强占大模型内存，按自身并发限流               |
 
 **互斥规则**
 
@@ -991,10 +997,8 @@ FLUX 多参考图融合；融合图审核与重生成；版本管理；开发页
 
 **验收**：产出一条可播放的完整短故事视频。
 
-> Phase 2–5 每新增一项能力，都以 Temporal Activity 接入既有 
->
+> Phase 2–5 每新增一项能力，都以 Temporal Activity 接入既有
 > `ProductionWorkflow`
->
 > ，不另起自研队列；建议落地顺序可按风险微调：Phase 5/6 可先用「底图 + 运镜 + 音频」跑通缝合链路，再叠唇同步；审核闭环仍按 Phase 2 独立验收。
 
 

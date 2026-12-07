@@ -32,7 +32,8 @@ def get_session():
 
 
 def init_db() -> None:
-    """建表（仅 pl_*）；不触碰旧 sv_*/cut_* 表。"""
+    """建表（仅 pl_*）+ v5 补列；不触碰旧 sv_*/cut_* 表。"""
     from . import models  # noqa: F401  注册模型
+    from .schema import ensure_schema
 
-    Base.metadata.create_all(engine)
+    ensure_schema()

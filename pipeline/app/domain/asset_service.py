@@ -525,6 +525,23 @@ def apply_human_review(
     return asset
 
 
+def use_version(session: Session, asset_id: int) -> Asset:
+    """人工在版本对比后选用某张历史版本作为当前资产（只动指针，不删不提版本）。"""
+    asset = get_asset(session, asset_id)
+    owner_type = {"CHARACTER": "character", "SCENE": "scene", "COMPOSITION": "shot"}.get(asset.asset_type)
+    if owner_type != asset.ref_type:
+        raise InvalidOutput(f"{asset.asset_type} 资产不支持设为当前版本")
+    model = {"character": Character, "scene": Scene, "shot": Shot}[asset.ref_type]
+    key = {"character": "char_id", "scene": "scene_id", "shot": "shot_id"}[asset.ref_type]
+    obj = session.query(model).filter(model.story_id == asset.story_id, getattr(model, key) == asset.ref_id).first()
+    if obj is None:
+        raise NotFound(f"资产归属对象不存在: {asset.asset_type}/{asset.ref_id}")
+    obj.current_asset_id = asset.id
+    obj.status = "READY" if asset.review_status == "APPROVED" else asset.review_status
+    session.commit()
+    return asset
+
+
 def latest_review(session: Session, asset_id: int) -> Review | None:
     return (
         session.query(Review)

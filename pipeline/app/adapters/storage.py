@@ -27,6 +27,11 @@ def local_asset_path(story_id: int, asset_type: str, ref_id: str, version: int, 
         "CHARACTER": "characters",
         "SCENE": "scenes",
         "COMPOSITION": "shots",
+        "BUST": "busts",
+        "TALKING": "talking",
+        "CLIP": "clips",
+        "AUDIO": "audio",
+        "FINAL": "final",
     }.get(asset_type, "misc")
     directory = settings.media_root / str(story_id) / folder / ref_id / f"v{version}"
     directory.mkdir(parents=True, exist_ok=True)

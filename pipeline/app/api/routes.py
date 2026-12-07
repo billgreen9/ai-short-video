@@ -1,30 +1,33 @@
-"""流水线 HTTP 路由。
+"""v5 API：阶段闸门 + 串行队列 + 数字人口型任务交接。
 
-- 提交故事（启动 Temporal 工作流）、查询状态；
-- 资产只读查询 + 手动重生成（D13 开发页数据源）。
+两条硬约束：
+- 生成动作一律只入队（人工触发的重生成 priority=0 插队），HTTP 不等模型；
+- 阶段前进只由 `/advance` 触发；闸门不满足返回 blockers，`force=true` 可越过（提示不硬拦）。
 """
 from __future__ import annotations
 
 import logging
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, Form, UploadFile
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from ..common import stages
+from ..common.errors import InvalidOutput, NotFound
+from ..config import settings
 from ..db.base import get_session
-from ..db.models import Asset, Character, Review, Scene, Shot, Story
-from ..domain import asset_service, audio_service, lip_service, render_service, story_service
+from ..db.models import Asset, Character, Job, Review, Scene, Shot, Story, TalkTask
+from ..domain import asset_service, export_service, job_service, stage_service, story_service, talk_service
 from ..schemas import CreateStoryRequest, StoryDTO
-from ..workflow.starter import (
-    cancel_production_workflow,
-    fetch_workflow_progress,
-    start_production_workflow,
-)
 
 router = APIRouter(prefix="/api/pipeline", tags=["pipeline"])
 log = logging.getLogger(__name__)
 
+_GROUPS = stages.JOB_GROUPS
+
+
+# ---------- 请求体 ----------
 
 class RegenerateRequest(BaseModel):
     note: str | None = None
@@ -35,18 +38,36 @@ class ReviewRequest(BaseModel):
     note: str | None = None
 
 
-class FaceBoxRequest(BaseModel):
-    bbox: list[int]
+class AdvanceRequest(BaseModel):
+    force: bool = False
 
 
-class FaceSelectRequest(BaseModel):
-    index: int
+class BoxRequest(BaseModel):
+    bust_box: dict[str, float] | None = None
+    head_box: dict[str, float] | None = None
+    mouth_box: dict[str, float] | None = None
 
 
-# ---------- 资产序列化 ----------
+class StoryTextRequest(BaseModel):
+    raw_text: str | None = None
+    title: str | None = None
 
-def _review_dto(session: Session, asset: Asset) -> dict[str, Any] | None:
-    review: Review | None = asset_service.latest_review(session, asset.id)
+
+class TalkCallbackRequest(BaseModel):
+    task_no: str
+    token: str | None = None
+    ok: bool = True
+    video_url: str | None = None
+    video_path: str | None = None
+    duration_sec: float | None = None
+    viseme_key: str | None = None
+    dh_task_id: str | None = None
+    error: str | None = None
+
+
+# ---------- 序列化 ----------
+
+def _review_dto(review: Review | None) -> dict[str, Any] | None:
     if review is None:
         return None
     return {
@@ -64,25 +85,54 @@ def _asset_dto(session: Session, asset: Asset | None) -> dict[str, Any] | None:
         return None
     return {
         "id": asset.id,
+        "asset_type": asset.asset_type,
+        "ref_type": asset.ref_type,
+        "ref_id": asset.ref_id,
         "version": asset.version,
         "url": asset_service.asset_image_url(asset),
+        "media_url": talk_service._abs_media(asset.file_path),
         "review_status": asset.review_status,
         "prompt": asset.prompt,
         "repair_prompt": asset.repair_prompt,
         "model_name": asset.model_name,
-        "review": _review_dto(session, asset),
+        "model_params": asset.model_params or {},
+        "source_asset_ids": asset.source_asset_ids or [],
+        "created_at": asset.created_at.isoformat() if asset.created_at else None,
+        "review": _review_dto(asset_service.latest_review(session, asset.id)),
     }
 
 
 def _versions_dto(session: Session, story_id: int, asset_type: str, ref_type: str, ref_id: str) -> list[dict]:
-    assets = asset_service.list_versions(session, story_id, asset_type, ref_type, ref_id)
-    return [_asset_dto(session, a) for a in assets]
+    return [_asset_dto(session, a) for a in asset_service.list_versions(session, story_id, asset_type, ref_type, ref_id)]
 
 
 def _current_asset(session: Session, asset_id: int | None) -> Asset | None:
-    if asset_id is None:
-        return None
-    return session.get(Asset, asset_id)
+    return session.get(Asset, asset_id) if asset_id else None
+
+
+def _latest_asset(session: Session, story_id: int, asset_type: str, ref_id: str) -> Asset | None:
+    versions = asset_service.list_versions(session, story_id, asset_type, "shot", ref_id)
+    return versions[-1] if versions else None
+
+
+def _job_dto(job: Job) -> dict[str, Any]:
+    return {
+        "id": job.id,
+        "story_id": job.story_id,
+        "group": job.group,
+        "kind": job.kind,
+        "ref_type": job.ref_type,
+        "ref_id": job.ref_id,
+        "status": job.status,
+        "priority": job.priority,
+        "attempts": job.attempts,
+        "max_attempts": job.max_attempts,
+        "error": job.error,
+        "result": job.result or {},
+        "started_at": job.started_at.isoformat() if job.started_at else None,
+        "finished_at": job.finished_at.isoformat() if job.finished_at else None,
+        "created_at": job.created_at.isoformat() if job.created_at else None,
+    }
 
 
 def _char_dto(session: Session, c: Character) -> dict[str, Any]:
@@ -90,10 +140,18 @@ def _char_dto(session: Session, c: Character) -> dict[str, Any]:
         "id": c.id,
         "char_id": c.char_id,
         "name": c.name,
+        "age": c.age,
         "status": c.status,
         "appearance": c.appearance,
+        "face": c.face,
         "hairstyle": c.hairstyle,
         "outfit": c.outfit,
+        "body": c.body,
+        "traits": c.traits,
+        "personality": c.personality,
+        "speaking_style": c.speaking_style,
+        "voice": c.voice or {},
+        "portrait_prompt": c.portrait_prompt or {},
         "current_asset": _asset_dto(session, _current_asset(session, c.current_asset_id)),
         "versions": _versions_dto(session, c.story_id, "CHARACTER", "character", c.char_id),
     }
@@ -105,297 +163,607 @@ def _scene_dto(session: Session, s: Scene) -> dict[str, Any]:
         "scene_id": s.scene_id,
         "name": s.name,
         "status": s.status,
+        "structure": s.structure,
+        "objects": s.objects,
+        "lighting": s.lighting,
+        "color": s.color,
+        "activity_area": s.activity_area,
+        "background_prompt": s.background_prompt or {},
         "current_asset": _asset_dto(session, _current_asset(session, s.current_asset_id)),
         "versions": _versions_dto(session, s.story_id, "SCENE", "scene", s.scene_id),
     }
 
 
-def _latest_version(session: Session, story_id: int, asset_type: str, ref_id: str) -> Asset | None:
-    versions = asset_service.list_versions(session, story_id, asset_type, "shot", ref_id)
-    return versions[-1] if versions else None
-
-
 def _shot_dto(session: Session, s: Shot) -> dict[str, Any]:
-    audio_versions = asset_service.list_versions(session, s.story_id, "AUDIO", "shot", s.shot_id)
-    audio_asset = audio_versions[-1] if audio_versions else None
-    matte_asset = _latest_version(session, s.story_id, "MATTE", s.shot_id)
-    facebox_asset = _latest_version(session, s.story_id, "FACEBOX", s.shot_id)
-    facecrop_asset = _latest_version(session, s.story_id, "FACECROP", s.shot_id)
-    talk_asset = _latest_version(session, s.story_id, "TALKING", s.shot_id)
-    clip_asset = _latest_version(session, s.story_id, "CLIP", s.shot_id)
-    talk_params = (talk_asset.model_params or {}) if talk_asset else {}
-    facebox_params = (facebox_asset.model_params or {}) if facebox_asset else {}
+    task = session.get(TalkTask, s.talk_task_id) if s.talk_task_id else None
     return {
         "id": s.id,
         "shot_id": s.shot_id,
         "sequence": s.sequence,
         "shot_type": s.shot_type,
         "scene_id": s.scene_id,
+        "characters": s.characters or [],
         "speaker_id": s.speaker_id,
         "dialogue": s.dialogue,
         "action": s.action,
         "expression": s.expression,
         "emotion": s.emotion,
+        "visual_description": s.visual_description,
+        "background_description": s.background_description,
+        "composition": s.composition,
+        "camera_motion": s.camera_motion,
         "status": s.status,
+        "needs_talking": bool((s.dialogue or "").strip()),
         "current_asset": _asset_dto(session, _current_asset(session, s.current_asset_id)),
         "versions": _versions_dto(session, s.story_id, "COMPOSITION", "shot", s.shot_id),
         "audio_url": s.audio_url,
         "audio_duration_sec": s.audio_duration_sec,
         "duration_sec": s.duration_sec,
-        "camera_motion": s.camera_motion,
-        "need_multi_image": s.need_multi_image,
-        "needs_lipsync": s.needs_lipsync,
-        "audio_asset": _asset_dto(session, audio_asset),
-        "matte_asset": _asset_dto(session, matte_asset),
-        "facebox_asset": _asset_dto(session, facebox_asset),
-        "facecrop_asset": _asset_dto(session, facecrop_asset),
-        "talk_asset": _asset_dto(session, talk_asset),
-        "clip_asset": _asset_dto(session, clip_asset),
-        "talk_fallback": bool(talk_params.get("fallback")),
-        "talk_bbox": talk_params.get("bbox"),
-        "facebox_bbox": facebox_params.get("bbox"),
-        "facebox_edited": bool(facebox_params.get("edited")),
-        "facebox_faces": facebox_params.get("faces") or [],
-        "facebox_selected": facebox_params.get("selected", 0),
+        "estimated_duration": s.estimated_duration,
+        "bust_box": s.bust_box or {},
+        "head_box": s.head_box or {},
+        "mouth_box": s.mouth_box or {},
+        "bust_asset": _asset_dto(session, _latest_asset(session, s.story_id, "BUST", s.shot_id)),
+        "talk_asset": _asset_dto(session, _latest_asset(session, s.story_id, "TALKING", s.shot_id)),
+        "clip_asset": _asset_dto(session, _latest_asset(session, s.story_id, "CLIP", s.shot_id)),
+        "talk_task": talk_service.talk_view(session, task) if task else None,
     }
 
 
-# ---------- 故事 / 任务 ----------
+def _story_dto(session: Session, story: Story) -> dict[str, Any]:
+    info = stage_service.gate(session, story)
+    return {
+        "id": story.id,
+        "title": story.title,
+        "raw_text": story.raw_text,
+        "status": story.status,
+        "stage": story.stage,
+        "stage_label": stages.stage_label(story.stage),
+        "next_stage": stages.next_stage(story.stage),
+        "video_target": story.video_target,
+        "final_video_url": story.final_video_url,
+        "error": story.error,
+        "config": story.config or {},
+        "gate": info,
+        "counts": {
+            "characters": len(story.characters),
+            "scenes": len(story.scenes),
+            "shots": len(story.shots),
+            "speaking": len(stage_service.speaking_shots(story)),
+        },
+    }
+
+
+# ---------- 阶段 / 队列 ----------
+
+@router.get("/stages")
+def list_stages() -> dict[str, Any]:
+    """工作台向导的静态骨架：阶段顺序、中文标签、尺寸映射表。"""
+    return {
+        "order": stages.STAGE_ORDER,
+        "labels": stages.STAGE_LABELS,
+        "groups": list(_GROUPS),
+        "job_kinds": list(stages.JOB_KINDS),
+        "sizes": settings.size_plan,
+        "video_target": settings.video_target,
+        "review_enabled": settings.review_enabled,
+    }
+
 
 @router.post("/stories", response_model=StoryDTO)
-async def create_story(req: CreateStoryRequest, session: Session = Depends(get_session)) -> StoryDTO:
+def create_story(req: CreateStoryRequest, session: Session = Depends(get_session)) -> StoryDTO:
     if not req.raw_text.strip():
-        raise HTTPException(status_code=400, detail="故事文本不能为空")
-    story = story_service.create_story(session, req.raw_text, req.title, req.config)
-    try:
-        workflow_id = await start_production_workflow(story.id)
-        story.workflow_id = workflow_id
-        story.status = "PRODUCING"
-        session.commit()
-        session.refresh(story)
-    except Exception as exc:  # noqa: BLE001
-        story.status = "FAILED"
-        story.error = str(exc)[:1000]
-        session.commit()
-        log.exception("启动工作流失败 story_id=%s", story.id)
-        raise HTTPException(status_code=502, detail=f"工作流启动失败: {exc}") from exc
+        raise InvalidOutput("故事原文不能为空")
+    story = story_service.create_story(session, req.raw_text, req.title, req.config, req.video_target)
+    stage_service.start(session, story)  # 排队扩写/拆分，多任务按入队顺序串行
+    session.refresh(story)
     return StoryDTO.model_validate(story)
+
+
+@router.get("/stories")
+def list_stories(session: Session = Depends(get_session)) -> dict[str, Any]:
+    stories = session.query(Story).order_by(Story.id.desc()).limit(100).all()
+    return {"stories": [_story_dto(session, s) for s in stories], "queue": job_service.queue_view(session, _GROUPS)}
 
 
 @router.get("/stories/{story_id}", response_model=StoryDTO)
 def get_story(story_id: int, session: Session = Depends(get_session)) -> StoryDTO:
-    story = session.get(Story, story_id)
-    if story is None:
-        raise HTTPException(status_code=404, detail="故事不存在")
-    return StoryDTO.model_validate(story)
+    return StoryDTO.model_validate(stage_service.get_story(session, story_id))
 
 
-@router.post("/stories/{story_id}/cancel")
-async def cancel_story(story_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
-    story = session.get(Story, story_id)
-    if story is None:
-        raise HTTPException(status_code=404, detail="故事不存在")
-    cancelled = await cancel_production_workflow(story_id)
-    if story.status not in ("COMPLETED", "FAILED", "CANCELED"):
-        story.status = "CANCELED"
-        session.commit()
-    return {"story_id": story_id, "cancelled": cancelled, "status": story.status}
-
-
-@router.get("/stories/{story_id}/progress")
-async def story_progress(story_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
-    story = session.get(Story, story_id)
-    if story is None:
-        raise HTTPException(status_code=404, detail="故事不存在")
-    workflow = await fetch_workflow_progress(story_id)
+@router.get("/stories/{story_id}/stage")
+def story_stage(story_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
+    """工作台主视图：阶段 + 闸门 + 本阶段任务 + 待办口型任务。"""
+    story = stage_service.get_story(session, story_id)
+    jobs = job_service.story_jobs(session, story_id)
+    script = story.script
     return {
-        "story_id": story_id,
-        "status": story.status,
-        "error": story.error,
-        "workflow": workflow,
-    }
-
-
-@router.get("/tasks")
-def list_tasks(session: Session = Depends(get_session)) -> dict[str, Any]:
-    stories = session.query(Story).order_by(Story.id.desc()).limit(100).all()
-    return {
-        "tasks": [
-            {
-                "id": s.id,
-                "title": s.title,
-                "status": s.status,
-                "workflow_id": s.workflow_id,
-                "final_video_url": s.final_video_url,
-                "error": s.error,
-            }
-            for s in stories
-        ]
-    }
-
-
-@router.get("/stories/{story_id}/overview")
-def story_overview(story_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
-    story = session.get(Story, story_id)
-    if story is None:
-        raise HTTPException(status_code=404, detail="故事不存在")
-
-    final_asset = (
-        session.query(Asset)
-        .filter(
-            Asset.story_id == story.id,
-            Asset.asset_type == "FINAL",
-            Asset.ref_type == "story",
-            Asset.ref_id == str(story.id),
-        )
-        .order_by(Asset.version.desc())
-        .first()
-    )
-
-    return {
-        "story": StoryDTO.model_validate(story).model_dump(),
-        "final": _asset_dto(session, final_asset),
-        "final_video_url": story.final_video_url,
+        "story": _story_dto(session, story),
+        "script": {
+            "content": script.content if script else "",
+            "outline": (script.outline or {}) if script else {},
+            "model": script.model if script else None,
+            "params": (script.params or {}) if script else {},
+            "updated_at": script.updated_at.isoformat() if script and script.updated_at else None,
+        },
+        "jobs": [_job_dto(j) for j in jobs],
         "characters": [_char_dto(session, c) for c in story.characters],
         "scenes": [_scene_dto(session, s) for s in story.scenes],
         "shots": [_shot_dto(session, s) for s in sorted(story.shots, key=lambda x: x.sequence)],
+        "talk_tasks": talk_service.list_tasks(session, story_id),
     }
 
 
-# ---------- 角色 / 场景 资产 ----------
+@router.post("/stories/{story_id}/start")
+def start_story(story_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
+    story = stage_service.get_story(session, story_id)
+    return stage_service.start(session, story)
+
+
+@router.put("/stories/{story_id}/raw")
+def edit_story_raw(
+    story_id: int, req: StoryTextRequest, session: Session = Depends(get_session)
+) -> dict[str, Any]:
+    """改原文/标题：拆分后要重跑才生效，所以这里只改数据，不动阶段。"""
+    story = story_service.update_story_text(session, story_id, req.raw_text, req.title)
+    return _story_dto(session, story)
+
+
+@router.post("/stories/{story_id}/split")
+def resplit_story(story_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
+    """只重跑拆分镜（保留人工订正过的剧本），插队执行。"""
+    story = stage_service.get_story(session, story_id)
+    if story.script is None or not (story.script.content or "").strip():
+        raise InvalidOutput("剧本还是空的，先跑「扩写 + 拆分镜」")
+    job = job_service.enqueue(
+        session, story_id, "SPLIT", group=stages.GROUP_TEXT, manual=True,
+        payload={"script_updated_at": story.script.updated_at.isoformat() if story.script.updated_at else None},
+    )
+    stage_service.refresh(session, story_id)
+    return _enqueued([job])
+
+
+@router.post("/stories/{story_id}/advance")
+def advance_story(
+    story_id: int, req: AdvanceRequest, session: Session = Depends(get_session)
+) -> dict[str, Any]:
+    return stage_service.advance(session, story_id, force=req.force)
+
+
+@router.post("/stories/{story_id}/regress")
+def regress_story(story_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
+    return stage_service.regress(session, story_id)
+
+
+@router.post("/stories/{story_id}/cancel")
+def cancel_story(story_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
+    return stage_service.cancel(session, story_id)
+
+
+@router.get("/queue")
+def queue(session: Session = Depends(get_session)) -> dict[str, Any]:
+    running = (
+        session.query(Job).filter(Job.status == "RUNNING").order_by(Job.started_at.desc()).limit(20).all()
+    )
+    queued = session.query(Job).filter(Job.status == "QUEUED").order_by(Job.priority, Job.id).limit(50).all()
+    return {
+        "by_group": job_service.queue_view(session, _GROUPS),
+        "running": [_job_dto(j) for j in running],
+        "queued": [_job_dto(j) for j in queued],
+    }
+
+
+@router.get("/stories/{story_id}/jobs")
+def story_jobs(story_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
+    return {"jobs": [_job_dto(j) for j in job_service.story_jobs(session, story_id)]}
+
+
+# ---------- 分镜 / 角色 / 场景 ----------
+
+@router.get("/stories/{story_id}/overview")
+def story_overview(story_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
+    return story_stage(story_id, session)
+
 
 @router.get("/stories/{story_id}/characters")
 def list_characters(story_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
-    story = session.get(Story, story_id)
-    if story is None:
-        raise HTTPException(status_code=404, detail="故事不存在")
+    story = stage_service.get_story(session, story_id)
     return {"characters": [_char_dto(session, c) for c in story.characters]}
 
 
 @router.get("/stories/{story_id}/scenes")
 def list_scenes(story_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
-    story = session.get(Story, story_id)
-    if story is None:
-        raise HTTPException(status_code=404, detail="故事不存在")
+    story = stage_service.get_story(session, story_id)
     return {"scenes": [_scene_dto(session, s) for s in story.scenes]}
 
 
 @router.get("/stories/{story_id}/shots")
 def list_shots(story_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
-    story = session.get(Story, story_id)
-    if story is None:
-        raise HTTPException(status_code=404, detail="故事不存在")
-    shots = sorted(story.shots, key=lambda x: x.sequence)
-    return {"shots": [_shot_dto(session, s) for s in shots]}
+    story = stage_service.get_story(session, story_id)
+    return {"shots": [_shot_dto(session, s) for s in sorted(story.shots, key=lambda x: x.sequence)]}
+
+
+# ---------- 人工订正拆分结果 ----------
+
+class EditRequest(BaseModel):
+    """字段并集；每类对象只认自己的白名单，其余忽略（见 story_service.EDITABLE）。"""
+
+    name: str | None = None
+    age: str | None = None
+    appearance: str | None = None
+    face: str | None = None
+    hairstyle: str | None = None
+    outfit: str | None = None
+    body: str | None = None
+    traits: str | None = None
+    personality: str | None = None
+    speaking_style: str | None = None
+    voice: dict[str, Any] | None = None
+    structure: str | None = None
+    objects: str | None = None
+    lighting: str | None = None
+    color: str | None = None
+    activity_area: str | None = None
+    sequence: int | None = None
+    shot_type: str | None = None
+    scene_id: str | None = None
+    characters: list[str] | None = None
+    speaker_id: str | None = None
+    dialogue: str | None = None
+    action: str | None = None
+    expression: str | None = None
+    emotion: str | None = None
+    visual_description: str | None = None
+    background_description: str | None = None
+    composition: str | None = None
+    camera_motion: str | None = None
+
+
+@router.put("/characters/{character_id}")
+def edit_character(
+    character_id: int, req: EditRequest, session: Session = Depends(get_session)
+) -> dict[str, Any]:
+    char = story_service.update_record(session, "character", character_id, req.model_dump())
+    return _char_dto(session, char)
+
+
+@router.put("/scenes/{scene_id}")
+def edit_scene(scene_id: int, req: EditRequest, session: Session = Depends(get_session)) -> dict[str, Any]:
+    scene = story_service.update_record(session, "scene", scene_id, req.model_dump())
+    return _scene_dto(session, scene)
+
+
+@router.put("/shots/{shot_id}/edit")
+def edit_shot(shot_id: int, req: EditRequest, session: Session = Depends(get_session)) -> dict[str, Any]:
+    shot = story_service.update_record(session, "shot", shot_id, req.model_dump())
+    stage_service.refresh(session, shot.story_id)
+    return _shot_dto(session, shot)
+
+
+# ---------- 人工重生成（只入队，priority=0）----------
+
+def _enqueued(jobs: list[Job]) -> dict[str, Any]:
+    return {"queued": [_job_dto(j) for j in jobs]}
 
 
 @router.post("/characters/{character_id}/regenerate")
 def regenerate_character(
     character_id: int, req: RegenerateRequest, session: Session = Depends(get_session)
 ) -> dict[str, Any]:
-    outcome = asset_service.regenerate_character(session, character_id, req.note)
     char = session.get(Character, character_id)
-    return {"status": outcome.status, "attempts": outcome.attempts, "character": _char_dto(session, char)}
+    if char is None:
+        raise NotFound(f"角色不存在: {character_id}")
+    job = job_service.enqueue(
+        session, char.story_id, "CHARACTER_ONE", group=stages.GROUP_IMAGE,
+        ref_type="character", ref_id=str(char.id), payload={"note": req.note}, manual=True,
+    )
+    return _enqueued([job])
 
 
 @router.post("/scenes/{scene_id}/regenerate")
 def regenerate_scene(
     scene_id: int, req: RegenerateRequest, session: Session = Depends(get_session)
 ) -> dict[str, Any]:
-    outcome = asset_service.regenerate_scene(session, scene_id, req.note)
     scene = session.get(Scene, scene_id)
-    return {"status": outcome.status, "attempts": outcome.attempts, "scene": _scene_dto(session, scene)}
+    if scene is None:
+        raise NotFound(f"场景不存在: {scene_id}")
+    job = job_service.enqueue(
+        session, scene.story_id, "SCENE_ONE", group=stages.GROUP_IMAGE,
+        ref_type="scene", ref_id=str(scene.id), payload={"note": req.note}, manual=True,
+    )
+    return _enqueued([job])
 
 
 @router.post("/shots/{shot_id}/regenerate")
 def regenerate_shot(
     shot_id: int, req: RegenerateRequest, session: Session = Depends(get_session)
 ) -> dict[str, Any]:
-    outcome = asset_service.regenerate_shot(session, shot_id, req.note)
     shot = session.get(Shot, shot_id)
-    return {"status": outcome.status, "attempts": outcome.attempts, "shot": _shot_dto(session, shot)}
-
-
-@router.post("/stories/{story_id}/audio")
-def synthesize_story_audio(story_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
-    summary = audio_service.synthesize_story_audio(session, story_id)
-    story = session.get(Story, story_id)
-    return {"story_id": story_id, "audio": summary, "status": story.status if story else None}
+    if shot is None:
+        raise NotFound(f"镜头不存在: {shot_id}")
+    job = job_service.enqueue(
+        session, shot.story_id, "COMPOSITION_ONE", group=stages.GROUP_IMAGE,
+        ref_type="shot", ref_id=str(shot.id), payload={"note": req.note}, manual=True,
+    )
+    return _enqueued([job])
 
 
 @router.post("/shots/{shot_id}/audio/regenerate")
 def regenerate_shot_audio(shot_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
-    outcome = audio_service.regenerate_shot_audio(session, shot_id)
     shot = session.get(Shot, shot_id)
-    return {"outcome": outcome, "shot": _shot_dto(session, shot)}
+    if shot is None:
+        raise NotFound(f"镜头不存在: {shot_id}")
+    job = job_service.enqueue(
+        session, shot.story_id, "AUDIO_ONE", group=stages.GROUP_AUDIO,
+        ref_type="shot", ref_id=str(shot.id), manual=True,
+    )
+    return _enqueued([job])
 
 
-@router.post("/stories/{story_id}/lipsync")
-def generate_story_lipsync(story_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
-    summary = lip_service.generate_shot_lipsync(session, story_id)
-    story = session.get(Story, story_id)
-    return {"story_id": story_id, "lipsync": summary, "status": story.status if story else None}
+@router.post("/stories/{story_id}/render")
+def render_story(story_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
+    """整阶段出片入队（MATERIALS 阶段闸门通过后触发）。"""
+    story = stage_service.get_story(session, story_id)
+    job = job_service.enqueue(session, story.id, "CLIP", group=stages.GROUP_VIDEO, manual=True)
+    return _enqueued([job])
 
 
-@router.post("/shots/{shot_id}/lipsync/regenerate")
-def regenerate_shot_lipsync(shot_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
-    outcome = lip_service.regenerate_shot_lipsync(session, shot_id)
-    shot = session.get(Shot, shot_id)
-    return {"outcome": outcome, "shot": _shot_dto(session, shot)}
-
-
-# ---------- 人工卡点：抠图 / 人脸框 / 裁脸 / 人工触发生成 ----------
-
-@router.post("/shots/{shot_id}/matting/run")
-def run_shot_matting(shot_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
-    outcome = lip_service.run_shot_matting(session, shot_id)
-    shot = session.get(Shot, shot_id)
-    return {"outcome": outcome, "shot": _shot_dto(session, shot)}
-
-
-@router.post("/shots/{shot_id}/faces/detect")
-def run_shot_face_detect(shot_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
-    outcome = lip_service.run_shot_face_detect(session, shot_id)
-    shot = session.get(Shot, shot_id)
-    return {"outcome": outcome, "shot": _shot_dto(session, shot)}
-
-
-@router.put("/shots/{shot_id}/facebox")
-def edit_shot_face_box(
-    shot_id: int, req: FaceBoxRequest, session: Session = Depends(get_session)
-) -> dict[str, Any]:
-    outcome = lip_service.edit_shot_face_box(session, shot_id, req.bbox)
-    shot = session.get(Shot, shot_id)
-    return {"outcome": outcome, "shot": _shot_dto(session, shot)}
-
-
-@router.post("/shots/{shot_id}/facebox/select")
-def select_shot_face(
-    shot_id: int, req: FaceSelectRequest, session: Session = Depends(get_session)
-) -> dict[str, Any]:
-    outcome = lip_service.select_shot_face(session, shot_id, req.index)
-    shot = session.get(Shot, shot_id)
-    return {"outcome": outcome, "shot": _shot_dto(session, shot)}
-
-
-@router.post("/shots/{shot_id}/lipsync/run")
-def run_shot_lipsync(shot_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
-    outcome = lip_service.run_shot_lipsync(session, shot_id)
-    shot = session.get(Shot, shot_id)
-    return {"outcome": outcome, "shot": _shot_dto(session, shot)}
-
+# ---------- 审核 ----------
 
 @router.post("/assets/{asset_id}/review")
 def review_asset(
     asset_id: int, req: ReviewRequest, session: Session = Depends(get_session)
 ) -> dict[str, Any]:
     asset = asset_service.apply_human_review(session, asset_id, req.passed, req.note)
-    session.commit()
+    stage_service.refresh(session, asset.story_id)
     return {"asset_id": asset.id, "review_status": asset.review_status}
 
 
-@router.post("/stories/{story_id}/render")
-def render_story(story_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
-    result = render_service.render_story(session, story_id)
-    story = session.get(Story, story_id)
-    return {"story_id": story_id, "render": result, "status": story.status if story else None}
+@router.post("/assets/{asset_id}/use")
+def use_asset_version(asset_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
+    asset = asset_service.use_version(session, asset_id)
+    stage_service.refresh(session, asset.story_id)
+    return {"asset_id": asset.id, "version": asset.version, "review_status": asset.review_status}
+
+
+@router.get("/assets/{asset_id}")
+def get_asset(asset_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
+    asset = asset_service.get_asset(session, asset_id)
+    siblings = asset_service.list_versions(
+        session, asset.story_id, asset.asset_type, asset.ref_type, asset.ref_id
+    )
+    return {"asset": _asset_dto(session, asset), "versions": [_asset_dto(session, a) for a in siblings]}
+
+
+# ---------- 胸像圈定 / 口型任务交接 ----------
+
+@router.put("/shots/{shot_id}/boxes")
+def set_shot_boxes(
+    shot_id: int, req: BoxRequest, session: Session = Depends(get_session)
+) -> dict[str, Any]:
+    shot = talk_service.set_boxes(
+        session, shot_id, bust_box=req.bust_box, head_box=req.head_box, mouth_box=req.mouth_box
+    )
+    return _shot_dto(session, shot)
+
+
+@router.post("/shots/{shot_id}/bust")
+def build_shot_bust(
+    shot_id: int, req: BoxRequest, session: Session = Depends(get_session)
+) -> dict[str, Any]:
+    """人工确认说话区域 → 裁胸像（ffmpeg 裁剪，秒级，直接返回结果）。"""
+    if req.bust_box:
+        talk_service.set_boxes(session, shot_id, bust_box=req.bust_box)
+    return talk_service.build_bust(session, shot_id, force=True)
+
+
+@router.post("/shots/{shot_id}/talk-task")
+def open_talk_task(shot_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
+    """出包给数字人工作台（含任务号、素材地址、头/嘴框、回调 token）。"""
+    return talk_service.open_task(session, shot_id)
+
+
+@router.get("/talk-tasks")
+def list_talk_tasks(story_id: int | None = None, session: Session = Depends(get_session)) -> dict[str, Any]:
+    return {"tasks": talk_service.list_tasks(session, story_id)}
+
+
+@router.get("/talk-tasks/{task_no}")
+def get_talk_task(task_no: str, session: Session = Depends(get_session)) -> dict[str, Any]:
+    return talk_service.talk_view(session, talk_service.get_task(session, task_no))
+
+
+@router.post("/talk-tasks/{task_no}/rendering")
+def mark_talk_rendering(
+    task_no: str, req: TalkCallbackRequest, session: Session = Depends(get_session)
+) -> dict[str, Any]:
+    task = talk_service.mark_rendering(session, task_no, dh_task_id=req.dh_task_id, viseme_key=req.viseme_key)
+    return talk_service.talk_view(session, task)
+
+
+@router.post("/talk-tasks/{task_no}/skip")
+def skip_talk_task(task_no: str, req: TalkCallbackRequest, session: Session = Depends(get_session)) -> dict[str, Any]:
+    task = talk_service.skip_task(session, task_no, req.error or "")
+    return talk_service.talk_view(session, task)
+
+
+@router.post("/talk-callback")
+def talk_callback(req: TalkCallbackRequest, session: Session = Depends(get_session)) -> dict[str, Any]:
+    """数字人工作台回写：ok=true 落 TALKING 资产，闸门据此放行。"""
+    task = talk_service.ingest_callback(
+        session,
+        req.task_no,
+        token=req.token,
+        ok=req.ok,
+        video_url=req.video_url,
+        video_path=req.video_path,
+        duration_sec=req.duration_sec,
+        viseme_key=req.viseme_key,
+        dh_task_id=req.dh_task_id,
+        error=req.error,
+    )
+    stage_service.refresh(session, task.story_id)
+    return talk_service.talk_view(session, task)
+
+
+# ---------- 素材交付 ----------
+
+@router.post("/stories/{story_id}/export")
+def export_story(story_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
+    story = stage_service.get_story(session, story_id)
+    return export_service.export_materials(session, story.id)
+
+
+@router.get("/stories/{story_id}/materials")
+def story_materials(story_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
+    """素材浏览：按镜头顺序列出成片、时长、台词与导出包位置。"""
+    story = stage_service.get_story(session, story_id)
+    shots = sorted(story.shots, key=lambda x: x.sequence)
+    items = []
+    for idx, shot in enumerate(shots, start=1):
+        clip = _latest_asset(session, story.id, "CLIP", shot.shot_id)
+        items.append(
+            {
+                "index": idx,
+                "shot_id": shot.shot_id,
+                "sequence": shot.sequence,
+                "dialogue": shot.dialogue,
+                "duration_sec": shot.duration_sec,
+                "clip": _asset_dto(session, clip),
+            }
+        )
+    export = dict((story.config or {}).get("export") or {})
+    if export.get("folder"):
+        export["zip_media_url"] = talk_service._abs_media(export.get("zip_path"))
+    return {
+        "story_id": story_id,
+        "video_target": story.video_target,
+        "sizes": settings.size_plan,
+        "clips": items,
+        "ready": sum(1 for i in items if i["clip"]),
+        "total": len(items),
+        "export": export,
+        "gate": stage_service.gate(session, story),
+    }
+
+
+# ---------- 音色管理 ----------
+
+@router.get("/voices")
+def list_voices() -> dict[str, Any]:
+    """列出可用音色：火山内置 + 自定义克隆。"""
+    import requests
+    from ..adapters.tts import TtsAdapter
+    adapter = TtsAdapter()
+    if not adapter.health():
+        return {"volcano": [], "custom": [], "error": "TTS 代理不可达"}
+
+    volcano: list[dict] = []
+    custom: list[dict] = []
+    try:
+        resp = requests.get(f"{adapter.base_url}/api/sound/volc/voices", timeout=10)
+        if resp.status_code < 300:
+            data = resp.json().get("data", {})
+            volcano = data.get("voices", [])
+    except Exception as exc:
+        log.warning("获取火山音色列表失败: %s", exc)
+
+    try:
+        resp = requests.get(f"{adapter.base_url}/api/sound/voices", timeout=10)
+        if resp.status_code < 300:
+            data = resp.json().get("data", {})
+            custom = data.get("voices", [])
+    except Exception as exc:
+        log.warning("获取自定义音色列表失败: %s", exc)
+
+    return {"volcano": volcano, "custom": custom}
+
+
+class VoicePreviewRequest(BaseModel):
+    voice_type: str
+    text: str = "你好，我是这个角色专属的配音，听听看效果怎么样。"
+
+
+@router.post("/voices/preview")
+def preview_voice(req: VoicePreviewRequest) -> dict[str, Any]:
+    """用指定音色合成一段预览音频。"""
+    from ..adapters.tts import TtsAdapter
+    adapter = TtsAdapter()
+    try:
+        result = adapter.synthesize(req.text, req.voice_type, title="voice_preview")
+        return {
+            "url": result.url,
+            "media_url": result.url,
+            "duration_sec": result.duration_sec,
+            "voice_type": req.voice_type,
+            "voice_name": result.voice_name,
+        }
+    except Exception as exc:
+        raise InvalidOutput(f"音色预览失败: {exc}")
+
+
+@router.post("/voices/clone")
+async def clone_voice(
+    voice_name: str = Form(...),
+    voice_text: str = Form(""),
+    voice_feature: str = Form(""),
+    file: UploadFile = File(...),
+) -> dict[str, Any]:
+    """上传音频文件创建克隆音色。"""
+    import requests as http_requests
+    from ..adapters.tts import TtsAdapter
+
+    adapter = TtsAdapter()
+    if not adapter.health():
+        raise InvalidOutput("TTS 代理不可达")
+
+    try:
+        content = await file.read()
+        resp = http_requests.post(
+            f"{adapter.base_url}/api/sound/voices/add",
+            data={"voice_name": voice_name, "voice_text": voice_text, "voice_feature": voice_feature},
+            files={"file": (file.filename, content, file.content_type)},
+            timeout=60,
+        )
+        if resp.status_code >= 300:
+            raise InvalidOutput(f"克隆失败: HTTP {resp.status_code} {resp.text[:200]}")
+
+        result = resp.json()
+        if not result.get("success"):
+            raise InvalidOutput(f"克隆失败: {result.get('detail') or result.get('message')}")
+
+        return result.get("data", {})
+    except InvalidOutput:
+        raise
+    except Exception as exc:
+        raise InvalidOutput(f"克隆失败: {exc}")
+
+
+@router.post("/upload")
+async def upload_file(
+    file: UploadFile = File(...),
+    prefix: str = Form("pipeline/uploads/"),
+) -> dict[str, Any]:
+    """上传文件到 asset-store，返回本地路径和 URL。用于声音克隆参考音频等。"""
+    import tempfile
+    from pathlib import Path
+    from ..adapters.storage import upload_file as storage_upload
+
+    content = await file.read()
+    suffix = Path(file.filename or "file").suffix or ".wav"
+
+    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+        tmp.write(content)
+        tmp_path = tmp.name
+
+    try:
+        asset = storage_upload(tmp_path, prefix=prefix)
+        return {
+            "path": tmp_path,
+            "url": asset.url,
+            "size": asset.size,
+            "content_type": asset.content_type,
+        }
+    except Exception as exc:
+        Path(tmp_path).unlink(missing_ok=True)
+        raise InvalidOutput(f"上传失败: {exc}")

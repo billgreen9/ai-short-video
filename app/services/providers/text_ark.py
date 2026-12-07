@@ -23,14 +23,14 @@ def has_chinese(text: str) -> bool:
     return bool(_CJK.search(text or ""))
 
 
-def translate_to_english(prompt: str) -> str:
-    """把提示词翻译为英文；纯英文原样返回。"""
+def translate_to_english(prompt: str, model: str | None = None) -> str:
+    """把提示词翻译为英文；纯英文原样返回。model 为空时用服务端默认模型。"""
     if not has_chinese(prompt):
         return prompt
     if not config.ARK_PROMPT_API_KEY:
         raise ProviderError("未配置 ARK_API_KEY，无法把提示词翻译为英文")
     payload = {
-        "model": config.ARK_PROMPT_MODEL,
+        "model": (model or "").strip() or config.ARK_PROMPT_MODEL,
         "messages": [
             {"role": "system", "content": _SYSTEM_PROMPT},
             {"role": "user", "content": prompt},
@@ -63,10 +63,10 @@ def translate_to_english(prompt: str) -> str:
     return translated
 
 
-def translate_with_fallback(prompt: str) -> str:
+def translate_with_fallback(prompt: str, model: str | None = None) -> str:
     """翻译失败不阻塞出图：记录告警并使用原提示词。"""
     try:
-        return translate_to_english(prompt)
+        return translate_to_english(prompt, model)
     except ProviderError as exc:
         log.warning("提示词翻译失败，改用原提示词: %s", exc)
         return prompt

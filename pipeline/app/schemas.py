@@ -23,7 +23,7 @@ def _coerce_prompt_dict(value: Any) -> dict[str, Any]:
 class ExpandStoryResult(BaseModel):
     title: str = ""
     genre: str = ""
-    global_style: str = "真人写实"
+    global_style: str = "日式赛璐璐动漫"
     content: str = Field(description="剧本正文，含对白/语气/情绪/动作")
     degraded: bool = False
 
@@ -94,7 +94,7 @@ class ShotSpec(BaseModel):
 class SplitScriptResult(BaseModel):
     title: str = ""
     genre: str = ""
-    global_style: str = "真人写实"
+    global_style: str = "日式赛璐璐动漫"
     characters: list[CharacterSpec] = Field(default_factory=list)
     scenes: list[SceneSpec] = Field(default_factory=list)
     shots: list[ShotSpec] = Field(default_factory=list)
@@ -104,6 +104,8 @@ class SplitScriptResult(BaseModel):
 class CreateStoryRequest(BaseModel):
     raw_text: str
     title: str = ""
+    # 唯一尺寸旋钮：留空取配置默认（VIDEO_TARGET）
+    video_target: str | None = None
     config: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -111,8 +113,11 @@ class StoryDTO(BaseModel):
     id: int
     title: str
     status: str
+    stage: str
+    video_target: str
     workflow_id: str | None = None
     final_video_url: str | None = None
     error: str | None = None
+    config: dict[str, Any] = Field(default_factory=dict)
 
     model_config = {"from_attributes": True}

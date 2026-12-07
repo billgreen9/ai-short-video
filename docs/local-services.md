@@ -85,11 +85,12 @@
 | pg-test | 5433 | 测试 PostgreSQL | |
 | redis | 6379 | 队列 / 锁 / 缓存 | |
 | seaweedfs | 8333 S3 · 8888 Filer · 9333 Master | 对象存储，asset-store 的底层 | |
-| elasticsearch | 9200 HTTP · 9300 Transport | 自建镜像 `elasticsearch-ik:8.19.5`，IK 中文分词，未开安全认证 | |
+| elasticsearch | 9200 HTTP · 9300 Transport | 自建镜像 `elasticsearch-ik:8.19.5`，IK 中文分词，未开安全认证 | **默认不启动**（compose profile `elasticsearch`），按需开启 |
 
 常用命令：
 ```bash
-docker compose -f /data/docker-compose.yml up -d           # 全部
+docker compose -f /data/docker-compose.yml up -d           # 默认全部（不含 elasticsearch）
+docker compose -f /data/docker-compose.yml --profile elasticsearch up -d elasticsearch  # 按需启动 ES
 docker compose -f /data/docker-compose.yml logs -f <服务>  # 日志
 docker compose -f /data/docker-compose.yml restart <服务>  # 重启（es 改词典/配置后需要）
 ```

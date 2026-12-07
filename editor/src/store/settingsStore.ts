@@ -2,14 +2,18 @@ import { create } from 'zustand';
 
 import { IMAGE_DEFAULT_SIZE, IMAGE_RATIOS, IMAGE_SIZES } from '../lib/imageSizes';
 
+export type SettingsScope = 'image' | 'video' | 'llm';
+
 export interface GlobalSettings {
   imageModel: string;
   imageRatio: string;
   imageSize: string;
+  imageLlmModel: string;
   videoEngine: string;
   videoRatio: string;
   videoResolution: string;
   videoDuration: number;
+  videoLlmModel: string;
 }
 
 export const IMAGE_MODEL_OPTIONS = [
@@ -33,17 +37,28 @@ export const VIDEO_RESOLUTIONS: Record<string, string[]> = {
   ffmpeg: ['480P', '720P', '1080P'],
 };
 
+// 与后端 ARK_PROMPT_MODEL 默认值保持一致；可改成方舟控制台的模型 ID 或 Endpoint ID
+export const DEFAULT_LLM_MODEL = 'doubao-seed-2-1-pro-260915';
+
 export const DEFAULT_SETTINGS: GlobalSettings = {
   imageModel: 'flux',
   imageRatio: '16:9',
   imageSize: '854x480',
+  imageLlmModel: DEFAULT_LLM_MODEL,
   videoEngine: 'ffmpeg',
   videoRatio: '9:16',
   videoResolution: '480P',
   videoDuration: 5,
+  videoLlmModel: DEFAULT_LLM_MODEL,
 };
 
 const STORAGE_KEY = 'sv.settings';
+
+function sanitizeModel(value: unknown): string {
+  const text = String(value ?? '').trim();
+  if (!text || text.length > 120) return DEFAULT_LLM_MODEL;
+  return text;
+}
 
 function sanitize(raw: Partial<GlobalSettings> | null | undefined): GlobalSettings {
   const next = { ...DEFAULT_SETTINGS, ...(raw ?? {}) } as GlobalSettings;
@@ -54,6 +69,7 @@ function sanitize(raw: Partial<GlobalSettings> | null | undefined): GlobalSettin
   if (!(IMAGE_SIZES[next.imageRatio] ?? []).includes(next.imageSize)) {
     next.imageSize = IMAGE_DEFAULT_SIZE[next.imageRatio] ?? DEFAULT_SETTINGS.imageSize;
   }
+  next.imageLlmModel = sanitizeModel(next.imageLlmModel);
   if (!VIDEO_ENGINE_OPTIONS.some((option) => option.value === next.videoEngine)) {
     next.videoEngine = DEFAULT_SETTINGS.videoEngine;
   }
@@ -66,6 +82,7 @@ function sanitize(raw: Partial<GlobalSettings> | null | undefined): GlobalSettin
   next.videoDuration = Number.isFinite(duration)
     ? Math.min(30, Math.max(1, duration))
     : DEFAULT_SETTINGS.videoDuration;
+  next.videoLlmModel = sanitizeModel(next.videoLlmModel);
   return next;
 }
 
@@ -91,16 +108,18 @@ function pick(state: GlobalSettings): GlobalSettings {
     imageModel: state.imageModel,
     imageRatio: state.imageRatio,
     imageSize: state.imageSize,
+    imageLlmModel: state.imageLlmModel,
     videoEngine: state.videoEngine,
     videoRatio: state.videoRatio,
     videoResolution: state.videoResolution,
     videoDuration: state.videoDuration,
+    videoLlmModel: state.videoLlmModel,
   };
 }
 
 interface SettingsState extends GlobalSettings {
   setSetting: (key: keyof GlobalSettings, value: string | number) => void;
-  reset: () => void;
+  reset: (scope: SettingsScope) => void;
 }
 
 export const useSettingsStore = create<SettingsState>()((set, get) => ({
@@ -110,8 +129,23 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
     persist(next);
     set(next);
   },
-  reset: () => {
-    persist(DEFAULT_SETTINGS);
-    set({ ...DEFAULT_SETTINGS });
+  reset: (scope) => {
+    const current = pick(get());
+    const next = { ...current };
+    if (scope === 'image') {
+      next.imageModel = DEFAULT_SETTINGS.imageModel;
+      next.imageRatio = DEFAULT_SETTINGS.imageRatio;
+      next.imageSize = DEFAULT_SETTINGS.imageSize;
+    } else if (scope === 'video') {
+      next.videoEngine = DEFAULT_SETTINGS.videoEngine;
+      next.videoRatio = DEFAULT_SETTINGS.videoRatio;
+      next.videoResolution = DEFAULT_SETTINGS.videoResolution;
+      next.videoDuration = DEFAULT_SETTINGS.videoDuration;
+    } else {
+      next.imageLlmModel = DEFAULT_SETTINGS.imageLlmModel;
+      next.videoLlmModel = DEFAULT_SETTINGS.videoLlmModel;
+    }
+    persist(next);
+    set(next);
   },
 }));

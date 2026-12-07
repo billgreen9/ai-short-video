@@ -5,13 +5,14 @@ Activity 层每次调用自行开启 DB 会话；本服务只接收 session 做�
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
 from ..adapters.llm import LlmAdapter
-from ..common.errors import InvalidOutput
-from ..config import settings
+from ..common.errors import InvalidOutput, NotFound
+from ..config import parse_size, settings
 from ..db.models import Character, Scene, Script, Shot, Story
 from ..prompts.story import (
     EXPAND_SYSTEM,
@@ -24,8 +25,31 @@ from ..schemas import ExpandStoryResult, SplitScriptResult
 log = logging.getLogger(__name__)
 
 
-def create_story(session: Session, raw_text: str, title: str = "", config: dict | None = None) -> Story:
-    story = Story(raw_text=raw_text, title=title or "", config=config or {}, status="DRAFT")
+def _normalize_target(value: str) -> str:
+    """把 360×640 / 360:640 / 360 640 统一成 `360x640`。"""
+    text = str(value).strip().lower().replace(" ", "")
+    for sep in ("×", "*", "/", ":", "："):
+        text = text.replace(sep, "x")
+    return text
+
+
+def create_story(
+    session: Session,
+    raw_text: str,
+    title: str = "",
+    config: dict | None = None,
+    video_target: str | None = None,
+) -> Story:
+    target = _normalize_target(video_target or settings.video_target)
+    parse_size(target)  # 尺寸写坏会让整条链路反推出非法宽高，录入时就拦
+    story = Story(
+        raw_text=raw_text,
+        title=title or "",
+        config=config or {},
+        status="DRAFT",
+        stage="DRAFT",
+        video_target=target,
+    )
     session.add(story)
     session.commit()
     session.refresh(story)
@@ -171,3 +195,71 @@ def _persist_split(session: Session, story: Story, result: SplitScriptResult) ->
             "genre": result.genre,
             "global_style": result.global_style,
         })
+
+
+def update_story_text(
+    session: Session, story_id: int, raw_text: str | None = None, title: str | None = None
+) -> Story:
+    """人工订正故事原文/标题：改完需要重新扩写拆分，所以只允许在拆分前改。"""
+    story = get_story(session, story_id)
+    changed: list[str] = []
+    if raw_text is not None and raw_text.strip() and raw_text != story.raw_text:
+        story.raw_text = raw_text.strip()
+        changed.append("raw_text")
+    if title is not None and title.strip() and title.strip() != story.title:
+        story.title = title.strip()
+        changed.append("title")
+    if changed:
+        session.commit()
+        session.refresh(story)
+        log.info("人工订正故事#%s 字段=%s", story_id, ",".join(changed))
+    return story
+
+
+def get_script(session: Session, story_id: int) -> Script | None:
+    return get_story(session, story_id).script
+
+
+# ---------- 人工订正（拆分结果不可能全对，改字段比重跑 LLM 快且省） ----------
+
+EDITABLE: dict[str, tuple[str, ...]] = {
+    "character": (
+        "name", "age", "appearance", "face", "hairstyle", "outfit", "body",
+        "traits", "personality", "speaking_style", "voice",
+    ),
+    "scene": ("name", "structure", "objects", "lighting", "color", "activity_area"),
+    "shot": (
+        "sequence", "shot_type", "scene_id", "characters", "speaker_id", "dialogue",
+        "action", "expression", "emotion", "visual_description", "background_description",
+        "composition", "camera_motion",
+    ),
+}
+
+_MODELS = {"character": Character, "scene": Scene, "shot": Shot}
+
+
+def update_record(session: Session, kind: str, pk: int, patch: dict[str, Any]) -> Any:
+    """按白名单改字段：None 表示「不改」，空串表示「清空」。"""
+    if kind not in _MODELS:
+        raise InvalidOutput(f"不支持编辑的对象类型: {kind}")
+    obj = session.get(_MODELS[kind], pk)
+    if obj is None:
+        raise NotFound(f"{kind} 不存在: {pk}")
+    allowed = set(EDITABLE[kind])
+    changed: list[str] = []
+    for key, value in (patch or {}).items():
+        if value is None or key not in allowed:
+            continue
+        if isinstance(value, str):
+            value = value.strip()
+        if getattr(obj, key) != value:
+            setattr(obj, key, value)
+            changed.append(key)
+    if kind == "shot" and changed:
+        # 台词决定这个镜头要不要做口型，人工改完必须同步
+        obj.needs_lipsync = bool((obj.dialogue or "").strip())
+    if changed:
+        session.commit()
+        session.refresh(obj)
+        log.info("人工订正 %s#%s 字段=%s", kind, pk, ",".join(changed))
+    return obj
