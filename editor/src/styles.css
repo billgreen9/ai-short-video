@@ -2819,6 +2819,36 @@ button.warn {
   gap: 6px;
 }
 
+/* 提示词语言切换：英文原文 / 中文译文 */
+.prompt-lang {
+  height: 30px;
+  padding: 0 10px;
+  background: #23262e;
+  border: 1px solid #2c2f38;
+  border-radius: 9px;
+  color: #c6ccdb;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.prompt-lang:hover:not(:disabled) {
+  background: #2a2e37;
+}
+
+.prompt-lang.is-zh {
+  border-color: #4b5160;
+  color: #e6ebf5;
+}
+
+.prompt-lang:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.composer-input.is-en-view {
+  color: #8b94a7;
+}
+
 .duration-slider {
   display: flex;
   align-items: center;

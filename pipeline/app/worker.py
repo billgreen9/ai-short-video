@@ -23,12 +23,12 @@ from .db.models import Job, Story
 from .domain import (
     asset_service,
     audio_service,
+    canvas_service,
     export_service,
     job_service,
     render_service,
     stage_service,
     story_service,
-    talk_service,
 )
 
 log = logging.getLogger(__name__)
@@ -66,13 +66,19 @@ DISPATCH: dict[str, Callable[[Session, Job], Any]] = {
     "CHARACTER_ONE": lambda s, j: asset_service.regenerate_character(s, _pk(j), _payload(j).get("note")),
     "SCENE": lambda s, j: asset_service.generate_scene_assets(s, j.story_id),
     "SCENE_ONE": lambda s, j: asset_service.regenerate_scene(s, _pk(j), _payload(j).get("note")),
-    "COMPOSITION": lambda s, j: asset_service.generate_composition_assets(s, j.story_id),
-    "COMPOSITION_ONE": lambda s, j: asset_service.regenerate_shot(s, _pk(j), _payload(j).get("note")),
     "AUDIO": lambda s, j: audio_service.synthesize_story_audio(s, j.story_id),
     "AUDIO_ONE": lambda s, j: audio_service.regenerate_shot_audio(s, _pk(j)),
-    "BUST": lambda s, j: talk_service.build_bust(s, _pk(j), force=bool(_payload(j).get("force", True))),
+    "NODE_PROMPT": lambda s, j: canvas_service.generate_missing_prompts(s, j.story_id),
+    "NODE_PROMPT_ONE": lambda s, j: canvas_service.regenerate_prompt(s, _pk(j)),
+    "NODE_IMAGE": lambda s, j: canvas_service.generate_node_image(
+        s, _pk(j),
+        note=_payload(j).get("note"),
+        allow_missing_refs=bool(_payload(j).get("allow_missing_refs")),
+    ),
+    "TALK": lambda s, j: canvas_service.submit_talk(s, _pk(j)),
     "CLIP": lambda s, j: (
-        render_service.render_shot(s, _pk(j)) if j.ref_id else render_service.render_story_clips(s, j.story_id)
+        render_service.render_shot(s, _pk(j), force=bool(_payload(j).get("force", True)))
+        if j.ref_id else render_service.render_story_clips(s, j.story_id)
     ),
     "EXPORT": lambda s, j: export_service.export_materials(s, j.story_id),
 }

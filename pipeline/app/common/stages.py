@@ -9,8 +9,7 @@ STAGE_ORDER: list[str] = [
     "DRAFT",         # 已录入原文，尚未拆分
     "SCRIPT",        # 分镜/角色/场景表待确认
     "ASSETS",        # 角色图 + 场景图待确认
-    "COMPOSITION",   # 镜头融合图待确认（一图一人）
-    "TALKING",       # 胸像圈定 + 动漫开口说话视频待确认
+    "CANVAS",        # 画布：分镜组图片 + 开口说话视频逐个生成/采用
     "MATERIALS",     # 每镜头成片就绪，供剪映手动剪辑
     "DONE",          # 已导出素材包
 ]
@@ -19,8 +18,7 @@ STAGE_LABELS: dict[str, str] = {
     "DRAFT": "录入原文",
     "SCRIPT": "分镜确认",
     "ASSETS": "角色/场景图",
-    "COMPOSITION": "融合图确认",
-    "TALKING": "口型视频确认",
+    "CANVAS": "画布",
     "MATERIALS": "素材交付",
     "DONE": "已完成",
 }
@@ -40,13 +38,15 @@ TERMINAL_STATUSES = frozenset({STATUS_COMPLETED, STATUS_FAILED, STATUS_CANCELED}
 GROUP_TEXT = "text"      # 方舟 LLM（云端，不占本机内存）
 GROUP_IMAGE = "image"    # 本机 flux / qwen-image，全局互斥
 GROUP_AUDIO = "audio"    # video-cutter TTS 代理（云端）
-GROUP_VIDEO = "video"    # ffmpeg 裁剪 / 合成
+GROUP_VIDEO = "video"    # ffmpeg / 数字人提交与回贴（串行）
 JOB_GROUPS = (GROUP_TEXT, GROUP_IMAGE, GROUP_AUDIO, GROUP_VIDEO)
 
 # job.kind → 执行入口见 app.worker.DISPATCH
 JOB_KINDS = (
     "EXPAND", "SPLIT", "CHARACTER", "SCENE", "CHARACTER_ONE", "SCENE_ONE",
-    "COMPOSITION", "COMPOSITION_ONE", "AUDIO", "AUDIO_ONE", "BUST", "CLIP", "EXPORT",
+    "AUDIO", "AUDIO_ONE",
+    "NODE_PROMPT", "NODE_PROMPT_ONE", "NODE_IMAGE", "TALK",
+    "CLIP", "EXPORT",
 )
 
 

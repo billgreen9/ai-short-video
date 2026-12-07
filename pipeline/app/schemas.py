@@ -87,6 +87,7 @@ class ShotSpec(BaseModel):
     visual_description: str = ""
     background_description: str = ""
     composition: str = ""
+    camera_motion: str = ""
     estimated_duration: float | None = None
     needs_lipsync: bool = False
 

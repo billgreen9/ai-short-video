@@ -21,6 +21,25 @@ STATEMENTS: tuple[str, ...] = (
     "ALTER TABLE pl_shot ADD COLUMN IF NOT EXISTS head_box JSONB NOT NULL DEFAULT '{}'::jsonb",
     "ALTER TABLE pl_shot ADD COLUMN IF NOT EXISTS mouth_box JSONB NOT NULL DEFAULT '{}'::jsonb",
     "ALTER TABLE pl_shot ADD COLUMN IF NOT EXISTS talk_task_id BIGINT",
+    # v5.3：分镜恢复结构化存储，markdown 草稿与机位列撤销（均已确认无数据）
+    "ALTER TABLE pl_script DROP COLUMN IF EXISTS shots_md",
+    "ALTER TABLE pl_script DROP COLUMN IF EXISTS shots_md_synced",
+    "ALTER TABLE pl_script DROP COLUMN IF EXISTS chat",
+    "ALTER TABLE pl_shot DROP COLUMN IF EXISTS setup",
+    "ALTER TABLE pl_shot ADD COLUMN IF NOT EXISTS group_tag VARCHAR(32) NOT NULL DEFAULT ''",
+    # v5.4：画布改造（融合图/胸像下线，裁剪下沉数字人）
+    "UPDATE pl_story SET stage = 'CANVAS' WHERE stage IN ('COMPOSITION', 'TALKING')",
+    "ALTER TABLE pl_talk_task ADD COLUMN IF NOT EXISTS image_asset_id BIGINT",
+    "ALTER TABLE pl_talk_task ADD COLUMN IF NOT EXISTS image_path TEXT",
+    "ALTER TABLE pl_talk_task ADD COLUMN IF NOT EXISTS image_url TEXT",
+    "ALTER TABLE pl_talk_task ADD COLUMN IF NOT EXISTS spec VARCHAR(16) NOT NULL DEFAULT ''",
+    "ALTER TABLE pl_talk_task ADD COLUMN IF NOT EXISTS crop_box JSONB NOT NULL DEFAULT '{}'::jsonb",
+    # 旧胸像列不再写入，但有 NOT NULL 无默认值，补默认值让新 INSERT 不报错
+    "ALTER TABLE pl_talk_task ALTER COLUMN bust_size SET DEFAULT ''",
+    "ALTER TABLE pl_talk_task ALTER COLUMN head_box SET DEFAULT '{}'::jsonb",
+    "ALTER TABLE pl_talk_task ALTER COLUMN mouth_box SET DEFAULT '{}'::jsonb",
+    # v5.5：提示词双语（prompt=英文生成用，prompt_zh=中文编辑源）
+    "ALTER TABLE pl_canvas_node ADD COLUMN IF NOT EXISTS prompt_zh TEXT",
 )
 
 

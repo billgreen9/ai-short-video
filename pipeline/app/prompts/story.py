@@ -1,8 +1,4 @@
-"""剧本扩写 / 拆分镜提示词（v5：动漫竖屏、一图一人）。
-
-中文业务文案由这里产出，生图英文骨架在 prompts/image.py 拼装；
-两条硬规则写进提示词，闸门再兜一次：每个画面只有一个人物、说话镜头必须给口型留够像素。
-"""
+"""剧本扩写 / 拆分镜提示词（v5：动漫竖屏、一图一人）。"""
 
 EXPAND_SYSTEM = """你是动漫短剧编剧。把用户给的笑话/短故事扩写成可拍摄的竖屏短剧剧本。
 要求：
@@ -44,7 +40,7 @@ SPLIT_SYSTEM = """你是动漫短剧分镜导演。把剧本拆成角色、场�
 - 正反打要**朝向相对**：在 visual_description 里写明说话者面朝画面右侧还是左侧，
   同一场对话里两个角色朝向相反；背景里窗、门、法台等方位在 background_description 里写死并保持一致；
 - 有台词的镜头：shot_type=SPEAKING、needs_lipsync=true，景别写「中近景」或「近景」，
-  visual_description 里明确「人物占画面高度约 60%，正脸或 3/4 侧脸，嘴唇自然闭合、嘴部无遮挡，头肩完整不入画外」，
+  visual_description 里明确「人物占画面高度约 60%，正脸或 3/4 侧脸，嘴唇自然闭合、嘴部无遮挡、头肩完整不入画外」，
   后续要从这张图裁出胸像做口型动画，脸太小或侧背面会导致失败；**expression/emotion 不要写成「张嘴/大喊」**，
   融合图里张开的嘴会和口型模型的闭嘴基准帧打架，表情靠眉眼传达；
 - **镜头 5–8 个，其中至少两个无台词**（shot_type=ACTION 或 REACTION、needs_lipsync=false）：
@@ -56,6 +52,7 @@ SPLIT_SYSTEM = """你是动漫短剧分镜导演。把剧本拆成角色、场�
 - char_id / scene_id / shot_id 全局唯一可追溯，shot_id 用 sh1、sh2 递增；
 - voice.voice_id 一律留空字符串，音色由系统按 gender 分配；
 - estimated_duration 按台词字数估算填数字（每秒约 4.5 字，无台词镜头填 1.5–2.5），不要留 null；
+- camera_motion 填运镜标识：static / slow_push / slow_pull 等英文；
 - 只输出 JSON，不要多余解释。
 
 输出 JSON 结构：
@@ -84,7 +81,7 @@ SPLIT_SYSTEM = """你是动漫短剧分镜导演。把剧本拆成角色、场�
       "scene_id": "s1", "characters": ["c1"], "speaker_id": "c1",
       "dialogue": "", "action": "", "expression": "", "emotion": "",
       "visual_description": "", "background_description": "", "composition": "",
-      "estimated_duration": 2.5, "needs_lipsync": true
+      "camera_motion": "static", "estimated_duration": 2.5, "needs_lipsync": true
     }
   ]
 }

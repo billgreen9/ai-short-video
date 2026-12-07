@@ -7,7 +7,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import BigInteger, ForeignKey, Integer, String, Text, func
+from sqlalchemy import BigInteger, ForeignKey, Integer, String, Text, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -23,9 +23,9 @@ class Story(Base):
     # 运行态：DRAFT / QUEUED / RUNNING / WAITING_REVIEW / READY / COMPLETED / FAILED / CANCELED
     status: Mapped[str] = mapped_column(String(32), default="DRAFT", index=True)
     # v5 阶段闸门（推进只由人工确认触发）：
-    # DRAFT → SCRIPT → CHARACTER → SCENE → COMPOSITION → TALKING → MATERIALS → DONE
+    # DRAFT → SCRIPT → ASSETS → CANVAS → MATERIALS → DONE
     stage: Mapped[str] = mapped_column(String(32), default="DRAFT", index=True)
-    # 唯一尺寸旋钮：反推角色图 / 场景图 / 融合图 / 胸像 / 成片尺寸（见 config.derive_sizes）
+    # 唯一尺寸旋钮：反推角色图 / 场景图 / 成片尺寸（见 config.derive_sizes）
     video_target: Mapped[str] = mapped_column(String(16), default="360x640")
     config: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
     workflow_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
@@ -127,9 +127,11 @@ class Shot(Base):
     audio_duration_sec: Mapped[float | None] = mapped_column(nullable=True)
     duration_sec: Mapped[float | None] = mapped_column(nullable=True)
     camera_motion: Mapped[str] = mapped_column(Text, default="")
+    # 合并分镜组：同组镜头共用一张画布图片（多句台词反复开口）；空串=未合并，每镜各自出图
+    group_tag: Mapped[str] = mapped_column(String(32), default="")
     need_multi_image: Mapped[bool] = mapped_column(default=False)
     needs_lipsync: Mapped[bool] = mapped_column(default=False)
-    # 胸像圈定（融合图原生像素，{x,y,w,h}）与其上的头部框 / 嘴部框（胸像自身像素）
+    # 历史遗留列（v5.4 起裁剪下沉数字人，不再读写，保留只为兼容旧数据）
     bust_box: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
     head_box: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
     mouth_box: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
@@ -148,7 +150,7 @@ class Asset(Base):
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     story_id: Mapped[int] = mapped_column(ForeignKey("pl_story.id"), index=True)
-    # CHARACTER / SCENE / COMPOSITION / BUST / TALKING / CLIP / AUDIO / FINAL
+    # CHARACTER / SCENE / NODE / CLIP / AUDIO / FINAL
     asset_type: Mapped[str] = mapped_column(String(32), index=True)
     ref_type: Mapped[str] = mapped_column(String(32), index=True)
     ref_id: Mapped[str] = mapped_column(String(32), index=True)
@@ -211,31 +213,29 @@ class Job(Base):
 
 
 class TalkTask(Base):
-    """pl_talk_task：动漫口型的「素材包」，供 digital-human 任务页人工交接。
+    """pl_talk_task：单个说话镜头的口型任务（数字人侧裁剪/渲染/回贴全自动）。
 
-    pipeline 只负责出包（胸像图 + 16k 音频 + 头部框 / 嘴部框）并在
-    /api/pipeline/talk-tasks/{task_no} 暴露；口型图由用户在数字人页面录入，
-    生成完成后由数字人页面带 task_no 回调写回视频。
+    pipeline 只负责把「原图 + 配音 + 目标尺寸」推给数字人，拿回整帧成片；
+    胸像裁剪、嘴形动画、视频回贴都在数字人系统内完成（裁剪需人工确认后直出）。
     """
     __tablename__ = "pl_talk_task"
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     story_id: Mapped[int] = mapped_column(ForeignKey("pl_story.id"), index=True)
     shot_id: Mapped[int] = mapped_column(ForeignKey("pl_shot.id"), index=True)
-    # 对外任务号，用户在数字人页面按此 ID 录入素材
+    # 对外任务号，用户在数字人页面按此 ID 确认裁剪
     task_no: Mapped[str] = mapped_column(String(32), unique=True, index=True)
-    # PENDING / CLAIMED / RENDERING / DONE / FAILED / SKIPPED
+    # PENDING(等裁剪确认) / RENDERING / DONE / FAILED / SKIPPED
     status: Mapped[str] = mapped_column(String(16), default="PENDING", index=True)
-    bust_asset_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
-    audio_asset_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
-    bust_path: Mapped[str | None] = mapped_column(Text, nullable=True)
-    bust_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 原图（整帧）：数字人侧自行裁剪胸像，不再由 pipeline 裁
+    image_asset_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    image_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    image_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     audio_path: Mapped[str | None] = mapped_column(Text, nullable=True)
     audio_url: Mapped[str | None] = mapped_column(Text, nullable=True)
-    bust_size: Mapped[str] = mapped_column(String(16), default="")
-    head_box: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
-    mouth_box: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
-    # 数字人侧：口型素材包 key、任务 ID、回传视频
+    spec: Mapped[str] = mapped_column(String(16), default="")
+    crop_box: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+    # 数字人侧：口型素材包 key、任务 ID、回传的整帧成片
     viseme_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
     dh_task_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     video_path: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -247,4 +247,46 @@ class TalkTask(Base):
     finished_at: Mapped[datetime | None] = mapped_column(nullable=True)
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
+
+
+class CanvasNode(Base):
+    """pl_canvas_node：画布节点（分镜组图片 / 开口说话视频）。
+
+    图片节点按分镜组 1:1（node_key=grp:分镜N 或 shot:镜头主键）；
+    视频节点按说话镜头 1:1（node_key=talk:镜头主键），状态由最新口型任务镜像。
+    """
+    __tablename__ = "pl_canvas_node"
+    __table_args__ = (UniqueConstraint("story_id", "node_key", name="uq_pl_canvas_node_key"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    story_id: Mapped[int] = mapped_column(ForeignKey("pl_story.id"), index=True)
+    node_key: Mapped[str] = mapped_column(String(64))
+    # IMAGE / VIDEO
+    kind: Mapped[str] = mapped_column(String(8), default="IMAGE", index=True)
+    group_tag: Mapped[str] = mapped_column(String(32), default="")
+    # 图片节点：组内代表镜头；视频节点：对应说话镜头
+    shot_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    prompt: Mapped[str] = mapped_column(Text, default="")
+    # 中文提示词（人工编辑源）；prompt 为原画布保存时自动翻译出的英文
+    prompt_zh: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # PENDING / PROMPT_QUEUED / QUEUED / RUNNING / READY / FAILED
+    status: Mapped[str] = mapped_column(String(24), default="PENDING", index=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    x: Mapped[int] = mapped_column(Integer, default=0)
+    y: Mapped[int] = mapped_column(Integer, default=0)
+    current_asset_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
+
+
+class CanvasEdge(Base):
+    """pl_canvas_edge：图片节点间的视觉参考依赖（下游生成时注入上游已采用的图）。"""
+    __tablename__ = "pl_canvas_edge"
+    __table_args__ = (UniqueConstraint("source_id", "target_id", name="uq_pl_canvas_edge_pair"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    story_id: Mapped[int] = mapped_column(ForeignKey("pl_story.id"), index=True)
+    source_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    target_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
 

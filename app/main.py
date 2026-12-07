@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import config, db
-from .api import assets, graphs, node_types, runs
+from .api import assets, graphs, node_types, prompts, runs
 from .errors import ApiError
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -46,6 +46,7 @@ app.include_router(node_types.router)
 app.include_router(graphs.router)
 app.include_router(runs.router)
 app.include_router(assets.router)
+app.include_router(prompts.router)
 
 
 @app.get("/api/health")

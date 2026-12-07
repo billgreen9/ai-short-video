@@ -5,6 +5,8 @@ from psycopg.types.json import Jsonb
 from .. import db
 from ..errors import ApiError
 from ..services.graph import validate_graph
+from ..services.providers import ProviderError, text_ark
+from ..services.providers.text_ark import has_chinese
 from .schemas import CreateGraphRequest, PatchGraphRequest, SaveGraphRequest
 
 router = APIRouter(prefix="/api", tags=["graphs"])
@@ -15,6 +17,57 @@ DEFAULT_GRAPH = {
     "nodes": [],
     "edges": [],
 }
+
+# 生成类节点：提示词需要中英双语（prompt=生成用英文，promptZh=编辑用中文）
+_MEDIA_NODE_TYPES = {"image_gen", "video_gen"}
+
+
+def _sync_bilingual_prompts(stored_graph: dict, graph: dict) -> dict[str, dict]:
+    """保存时维护节点双语提示词。
+
+    - promptZh 变了（与 promptZhSynced 不一致）→ 翻译为英文写回 prompt；
+    - 只有一段中文 prompt → 移入 promptZh 并翻译出英文；
+    - 英文提示词首次入库或刚改过 → 补一份中文译文（失败留给下次变更）。
+    返回服务端改写过的节点字段，供编辑器同步本地状态。
+    """
+    stored = {
+        item.get("id"): item.get("data") or {}
+        for item in stored_graph.get("nodes") or []
+        if isinstance(item, dict)
+    }
+    updates: dict[str, dict] = {}
+    for item in graph.get("nodes") or []:
+        if not isinstance(item, dict) or item.get("type") not in _MEDIA_NODE_TYPES:
+            continue
+        data = item.get("data")
+        if not isinstance(data, dict):
+            continue
+        en = str(data.get("prompt") or "").strip()
+        zh = str(data.get("promptZh") or "").strip()
+        synced = str(data.get("promptZhSynced") or "").strip()
+        old = stored.get(item.get("id")) or {}
+        old_en = str(old.get("prompt") or "").strip()
+        patch: dict[str, str] = {}
+        if zh and has_chinese(zh):
+            if zh != synced or not en:
+                patch["prompt"] = text_ark.translate_with_fallback(zh)
+                patch["promptZhSynced"] = zh
+        elif en and has_chinese(en):
+            patch["promptZh"] = en
+            patch["prompt"] = text_ark.translate_with_fallback(en)
+            patch["promptZhSynced"] = en
+        elif en and (item.get("id") not in stored or en != old_en):
+            try:
+                zh_text = text_ark.translate_to_chinese(en)
+            except ProviderError:
+                zh_text = ""
+            if zh_text and has_chinese(zh_text):
+                patch["promptZh"] = zh_text
+                patch["promptZhSynced"] = zh_text
+        if patch:
+            data.update(patch)
+            updates[str(item.get("id") or "")] = patch
+    return updates
 
 
 def _get_graph_row(graph_id: int) -> dict:
@@ -121,6 +174,22 @@ def save_graph(graph_id: int, payload: SaveGraphRequest) -> dict:
     graph = payload.graph.model_dump()
     validate_graph(graph)
 
+    current = db.fetch_one(
+        "SELECT revision, graph_json FROM sv_graph WHERE id = %s AND deleted_at IS NULL",
+        (graph_id,),
+    )
+    if current is None:
+        raise ApiError("GRAPH_NOT_FOUND", "画布不存在", 404)
+    if current["revision"] != payload.revision:
+        raise ApiError(
+            "REVISION_CONFLICT",
+            f"画布已在其他地方被修改（当前版本 {current['revision']}）",
+            409,
+        )
+
+    # 翻译在锁外完成（LLM 有网络耗时），随后事务内再次校验 revision
+    prompts = _sync_bilingual_prompts(current["graph_json"] or {}, graph)
+
     with db.connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -148,4 +217,8 @@ def save_graph(graph_id: int, payload: SaveGraphRequest) -> dict:
             )
             updated = cur.fetchone()
 
-    return {"revision": updated["revision"], "updated_at": updated["updated_at"]}
+    return {
+        "revision": updated["revision"],
+        "updated_at": updated["updated_at"],
+        "prompts": prompts,
+    }

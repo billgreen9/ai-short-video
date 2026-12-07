@@ -1,4 +1,4 @@
-"""v5 API：阶段闸门 + 串行队列 + 数字人口型任务交接。
+"""v5 API：阶段闸门 + 串行队列 + 画布 + 数字人口型任务交接。
 
 两条硬约束：
 - 生成动作一律只入队（人工触发的重生成 priority=0 插队），HTTP 不等模型；
@@ -17,8 +17,16 @@ from ..common import stages
 from ..common.errors import InvalidOutput, NotFound
 from ..config import settings
 from ..db.base import get_session
-from ..db.models import Asset, Character, Job, Review, Scene, Shot, Story, TalkTask
-from ..domain import asset_service, export_service, job_service, stage_service, story_service, talk_service
+from ..db.models import Asset, CanvasEdge, CanvasNode, Character, Job, Review, Scene, Shot, Story, TalkTask
+from ..domain import (
+    asset_service,
+    canvas_service,
+    export_service,
+    job_service,
+    stage_service,
+    story_service,
+    talk_service,
+)
 from ..schemas import CreateStoryRequest, StoryDTO
 
 router = APIRouter(prefix="/api/pipeline", tags=["pipeline"])
@@ -42,12 +50,6 @@ class AdvanceRequest(BaseModel):
     force: bool = False
 
 
-class BoxRequest(BaseModel):
-    bust_box: dict[str, float] | None = None
-    head_box: dict[str, float] | None = None
-    mouth_box: dict[str, float] | None = None
-
-
 class StoryTextRequest(BaseModel):
     raw_text: str | None = None
     title: str | None = None
@@ -60,9 +62,14 @@ class TalkCallbackRequest(BaseModel):
     video_url: str | None = None
     video_path: str | None = None
     duration_sec: float | None = None
+    crop_box: dict[str, Any] | None = None
     viseme_key: str | None = None
     dh_task_id: str | None = None
     error: str | None = None
+
+
+class ShotIdsRequest(BaseModel):
+    shot_ids: list[int]
 
 
 # ---------- 序列化 ----------
@@ -192,19 +199,13 @@ def _shot_dto(session: Session, s: Shot) -> dict[str, Any]:
         "background_description": s.background_description,
         "composition": s.composition,
         "camera_motion": s.camera_motion,
+        "group_tag": s.group_tag or "",
         "status": s.status,
         "needs_talking": bool((s.dialogue or "").strip()),
-        "current_asset": _asset_dto(session, _current_asset(session, s.current_asset_id)),
-        "versions": _versions_dto(session, s.story_id, "COMPOSITION", "shot", s.shot_id),
         "audio_url": s.audio_url,
         "audio_duration_sec": s.audio_duration_sec,
         "duration_sec": s.duration_sec,
         "estimated_duration": s.estimated_duration,
-        "bust_box": s.bust_box or {},
-        "head_box": s.head_box or {},
-        "mouth_box": s.mouth_box or {},
-        "bust_asset": _asset_dto(session, _latest_asset(session, s.story_id, "BUST", s.shot_id)),
-        "talk_asset": _asset_dto(session, _latest_asset(session, s.story_id, "TALKING", s.shot_id)),
         "clip_asset": _asset_dto(session, _latest_asset(session, s.story_id, "CLIP", s.shot_id)),
         "talk_task": talk_service.talk_view(session, task) if task else None,
     }
@@ -306,6 +307,8 @@ def edit_story_raw(
 ) -> dict[str, Any]:
     """改原文/标题：拆分后要重跑才生效，所以这里只改数据，不动阶段。"""
     story = story_service.update_story_text(session, story_id, req.raw_text, req.title)
+    canvas_service.sync_editor_title(session, story)
+    session.commit()
     return _story_dto(session, story)
 
 
@@ -321,6 +324,38 @@ def resplit_story(story_id: int, session: Session = Depends(get_session)) -> dic
     )
     stage_service.refresh(session, story_id)
     return _enqueued([job])
+
+
+@router.post("/shots/merge")
+def merge_shots(req: ShotIdsRequest, session: Session = Depends(get_session)) -> dict[str, Any]:
+    """把勾选的镜头合并成一个分镜组：同组共用一张画布图。"""
+    result = story_service.merge_shots(session, req.shot_ids)
+    _resync_canvas_after_split(session, req.shot_ids)
+    return result
+
+
+@router.post("/shots/unmerge")
+def unmerge_shots(req: ShotIdsRequest, session: Session = Depends(get_session)) -> dict[str, Any]:
+    """把勾选的镜头移出分镜组，恢复各自出图。"""
+    result = story_service.unmerge_shots(session, req.shot_ids)
+    _resync_canvas_after_split(session, req.shot_ids)
+    return result
+
+
+def _resync_canvas_after_split(session: Session, shot_ids: list[int]) -> None:
+    """合并/拆组后同步画布：节点跟着分镜组走，并补提示词。"""
+    if not shot_ids:
+        return
+    shot = session.get(Shot, shot_ids[0])
+    if shot is None:
+        return
+    story = session.get(Story, shot.story_id)
+    if story is None or story.stage not in ("CANVAS", "MATERIALS", "DONE"):
+        return
+    canvas_service.clear_failed_video_nodes(session, story)
+    canvas_service.sync_canvas(session, story)
+    canvas_service.ensure_editor_canvas(session, story)
+    job_service.enqueue(session, story.id, "NODE_PROMPT", group=stages.GROUP_TEXT)
 
 
 @router.post("/stories/{story_id}/advance")
@@ -474,20 +509,6 @@ def regenerate_scene(
     return _enqueued([job])
 
 
-@router.post("/shots/{shot_id}/regenerate")
-def regenerate_shot(
-    shot_id: int, req: RegenerateRequest, session: Session = Depends(get_session)
-) -> dict[str, Any]:
-    shot = session.get(Shot, shot_id)
-    if shot is None:
-        raise NotFound(f"镜头不存在: {shot_id}")
-    job = job_service.enqueue(
-        session, shot.story_id, "COMPOSITION_ONE", group=stages.GROUP_IMAGE,
-        ref_type="shot", ref_id=str(shot.id), payload={"note": req.note}, manual=True,
-    )
-    return _enqueued([job])
-
-
 @router.post("/shots/{shot_id}/audio/regenerate")
 def regenerate_shot_audio(shot_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
     shot = session.get(Shot, shot_id)
@@ -535,33 +556,244 @@ def get_asset(asset_id: int, session: Session = Depends(get_session)) -> dict[st
     return {"asset": _asset_dto(session, asset), "versions": [_asset_dto(session, a) for a in siblings]}
 
 
-# ---------- 胸像圈定 / 口型任务交接 ----------
+# ---------- 画布（图节点 / 视频节点 / 视觉依赖）----------
 
-@router.put("/shots/{shot_id}/boxes")
-def set_shot_boxes(
-    shot_id: int, req: BoxRequest, session: Session = Depends(get_session)
-) -> dict[str, Any]:
-    shot = talk_service.set_boxes(
-        session, shot_id, bust_box=req.bust_box, head_box=req.head_box, mouth_box=req.mouth_box
+class CanvasNodeUpdate(BaseModel):
+    prompt: str | None = None
+    x: int | None = None
+    y: int | None = None
+
+
+class CanvasGenerateRequest(BaseModel):
+    note: str | None = None
+    allow_missing_refs: bool = False
+
+
+class CanvasTalkRequest(BaseModel):
+    shot_id: int
+
+
+class CanvasUseRequest(BaseModel):
+    asset_id: int
+
+
+def _node_adopted(session: Session, node: CanvasNode) -> bool:
+    asset = _current_asset(session, node.current_asset_id)
+    return bool(asset and asset.review_status == "APPROVED")
+
+
+def _canvas_node_dto(session: Session, story: Story, node: CanvasNode) -> dict[str, Any]:
+    base = {
+        "id": node.id,
+        "node_key": node.node_key,
+        "kind": node.kind,
+        "group_tag": node.group_tag,
+        "shot_id": node.shot_id,
+        "prompt": node.prompt,
+        "prompt_zh": node.prompt_zh,
+        "status": node.status,
+        "error": node.error,
+        "x": node.x,
+        "y": node.y,
+    }
+    if node.kind == "IMAGE":
+        members = canvas_service.node_members(session, story, node)
+        refs, labels, missing = canvas_service.node_refs(session, story, node)
+        base.update(
+            {
+                "current_asset": _asset_dto(session, _current_asset(session, node.current_asset_id)),
+                "versions": [_asset_dto(session, a) for a in canvas_service.node_versions(session, node)],
+                "refs": [
+                    {"asset_id": a.id, "label": labels[i], "url": asset_service.asset_image_url(a)}
+                    for i, a in enumerate(refs)
+                ],
+                "missing_upstream": missing,
+                "shots": [
+                    {
+                        "id": m.id,
+                        "sequence": m.sequence,
+                        "speaker_id": m.speaker_id,
+                        "dialogue": m.dialogue,
+                        "needs_talking": bool((m.dialogue or "").strip()),
+                    }
+                    for m in members
+                ],
+                "talk": None,
+                "clip_asset": None,
+            }
+        )
+    else:
+        shot = session.get(Shot, node.shot_id) if node.shot_id else None
+        task = canvas_service.latest_talk_task(session, shot) if shot else None
+        base.update(
+            {
+                "current_asset": None,
+                "versions": [],
+                "refs": [],
+                "missing_upstream": [],
+                "shots": [],
+                "talk": talk_service.talk_view(session, task) if task else None,
+                "clip_asset": _asset_dto(
+                    session, _latest_asset(session, story.id, "CLIP", shot.shot_id)
+                ) if shot else None,
+            }
+        )
+    return base
+
+
+@router.get("/stories/{story_id}/canvas")
+def get_canvas(story_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
+    """画布主视图：全部节点 + 依赖边 + 采用/成片统计 + 闸门 + 原画布入口。"""
+    story = stage_service.get_story(session, story_id)
+    canvas_service.ensure_editor_canvas(session, story)
+    canvas_service.pull_editor_images(session, story)
+    nodes = (
+        session.query(CanvasNode)
+        .filter(CanvasNode.story_id == story_id)
+        .order_by(CanvasNode.id)
+        .all()
     )
-    return _shot_dto(session, shot)
+    edges = (
+        session.query(CanvasEdge)
+        .filter(CanvasEdge.story_id == story_id)
+        .order_by(CanvasEdge.id)
+        .all()
+    )
+    image_nodes = [n for n in nodes if n.kind == "IMAGE"]
+    video_nodes = [n for n in nodes if n.kind == "VIDEO"]
+    video_done = 0
+    for node in video_nodes:
+        shot = session.get(Shot, node.shot_id) if node.shot_id else None
+        task = canvas_service.latest_talk_task(session, shot) if shot else None
+        if task is not None and task.status == "DONE":
+            video_done += 1
+    return {
+        "story_id": story_id,
+        "stage": story.stage,
+        "video_target": settings.video_target,
+        "size": settings.comp_size,
+        "editor": canvas_service.editor_meta(story),
+        "nodes": [_canvas_node_dto(session, story, n) for n in nodes],
+        "edges": [{"id": e.id, "source_id": e.source_id, "target_id": e.target_id} for e in edges],
+        "stats": {
+            "image_nodes": len(image_nodes),
+            "image_adopted": sum(1 for n in image_nodes if _node_adopted(session, n)),
+            "video_nodes": len(video_nodes),
+            "video_done": video_done,
+        },
+        "gate": stage_service.gate(session, story),
+    }
 
 
-@router.post("/shots/{shot_id}/bust")
-def build_shot_bust(
-    shot_id: int, req: BoxRequest, session: Session = Depends(get_session)
+@router.post("/stories/{story_id}/canvas/sync")
+def sync_canvas(story_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
+    """手动重同步：补齐原画布节点 + 回流采用图 + 补生成缺失提示词。"""
+    story = stage_service.get_story(session, story_id)
+    result = canvas_service.sync_canvas(session, story)
+    canvas_service.ensure_editor_canvas(session, story)
+    pulled = canvas_service.pull_editor_images(session, story)
+    job = job_service.enqueue(session, story_id, "NODE_PROMPT", group=stages.GROUP_TEXT)
+    return {
+        "sync": result,
+        "pulled": pulled,
+        "editor": canvas_service.editor_meta(story),
+        "prompt_job": _job_dto(job),
+    }
+
+
+@router.put("/canvas/nodes/{node_id}")
+def update_canvas_node(
+    node_id: int, req: CanvasNodeUpdate, session: Session = Depends(get_session)
 ) -> dict[str, Any]:
-    """人工确认说话区域 → 裁胸像（ffmpeg 裁剪，秒级，直接返回结果）。"""
-    if req.bust_box:
-        talk_service.set_boxes(session, shot_id, bust_box=req.bust_box)
-    return talk_service.build_bust(session, shot_id, force=True)
+    node = session.get(CanvasNode, node_id)
+    if node is None:
+        raise NotFound(f"画布节点不存在: {node_id}")
+    if req.prompt is not None:
+        node.prompt = req.prompt.strip()
+    if req.x is not None:
+        node.x = req.x
+    if req.y is not None:
+        node.y = req.y
+    session.commit()
+    return {"node_id": node.id}
 
 
-@router.post("/shots/{shot_id}/talk-task")
-def open_talk_task(shot_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
-    """出包给数字人工作台（含任务号、素材地址、头/嘴框、回调 token）。"""
-    return talk_service.open_task(session, shot_id)
+@router.post("/canvas/nodes/{node_id}/prompt")
+def regenerate_canvas_prompt(node_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
+    """重新调用 LLM 生成节点提示词（云端，秒级，直接返回）。"""
+    return canvas_service.regenerate_prompt(session, node_id)
 
+
+@router.post("/canvas/nodes/{node_id}/generate")
+def generate_canvas_node(
+    node_id: int, req: CanvasGenerateRequest, session: Session = Depends(get_session)
+) -> dict[str, Any]:
+    """入队生成分镜图；上游未采用只提示，确认后带 allow_missing_refs 再提交。"""
+    node = session.get(CanvasNode, node_id)
+    if node is None:
+        raise NotFound(f"画布节点不存在: {node_id}")
+    if node.kind != "IMAGE":
+        raise InvalidOutput("只有图片节点可以生成图片")
+    if not (node.prompt or "").strip():
+        raise InvalidOutput("提示词还没生成好，先生成提示词")
+    story = stage_service.get_story(session, node.story_id)
+    _refs, _labels, missing = canvas_service.node_refs(session, story, node)
+    if missing and not req.allow_missing_refs:
+        raise InvalidOutput("上游分镜图片还未采用：" + "、".join(missing) + "（确认后可强制生成）")
+    job = job_service.enqueue(
+        session, node.story_id, "NODE_IMAGE", group=stages.GROUP_IMAGE,
+        ref_type="node", ref_id=str(node.id),
+        payload={"note": req.note, "allow_missing_refs": req.allow_missing_refs}, manual=True,
+    )
+    return _enqueued([job])
+
+
+@router.post("/canvas/nodes/{node_id}/use")
+def use_canvas_asset(
+    node_id: int, req: CanvasUseRequest, session: Session = Depends(get_session)
+) -> dict[str, Any]:
+    node = canvas_service.adopt_node_asset(session, node_id, req.asset_id)
+    stage_service.refresh(session, node.story_id)
+    return {"node_id": node.id, "current_asset_id": node.current_asset_id}
+
+
+@router.post("/canvas/nodes/{node_id}/talk")
+def create_canvas_talk(
+    node_id: int, req: CanvasTalkRequest, session: Session = Depends(get_session)
+) -> dict[str, Any]:
+    """图片节点「+」：给组内某个说话镜头建视频节点并入队 TALK。"""
+    node = canvas_service.create_video_node(session, node_id, req.shot_id)
+    return {"node_id": node.id, "node_key": node.node_key, "status": node.status}
+
+
+@router.post("/canvas/nodes/{node_id}/retry")
+def retry_canvas_node(node_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
+    node = session.get(CanvasNode, node_id)
+    if node is None:
+        raise NotFound(f"画布节点不存在: {node_id}")
+    if node.kind == "VIDEO":
+        job = job_service.enqueue(
+            session, node.story_id, "TALK", group=stages.GROUP_VIDEO,
+            ref_type="node", ref_id=str(node.id), manual=True,
+        )
+    else:
+        job = job_service.enqueue(
+            session, node.story_id, "NODE_IMAGE", group=stages.GROUP_IMAGE,
+            ref_type="node", ref_id=str(node.id),
+            payload={"note": None, "allow_missing_refs": True}, manual=True,
+        )
+    node.status = "QUEUED"
+    node.error = None
+    session.commit()
+    return _enqueued([job])
+
+
+@router.delete("/canvas/nodes/{node_id}")
+def delete_canvas_node(node_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
+    return canvas_service.delete_video_node(session, node_id)
+
+
+# ---------- 口型任务（数字人交接）----------
 
 @router.get("/talk-tasks")
 def list_talk_tasks(story_id: int | None = None, session: Session = Depends(get_session)) -> dict[str, Any]:
@@ -589,7 +821,7 @@ def skip_talk_task(task_no: str, req: TalkCallbackRequest, session: Session = De
 
 @router.post("/talk-callback")
 def talk_callback(req: TalkCallbackRequest, session: Session = Depends(get_session)) -> dict[str, Any]:
-    """数字人工作台回写：ok=true 落 TALKING 资产，闸门据此放行。"""
+    """数字人回写整帧成片：落 CLIP 资产并刷新画布视频节点状态。"""
     task = talk_service.ingest_callback(
         session,
         req.task_no,
@@ -598,6 +830,7 @@ def talk_callback(req: TalkCallbackRequest, session: Session = Depends(get_sessi
         video_url=req.video_url,
         video_path=req.video_path,
         duration_sec=req.duration_sec,
+        crop_box=req.crop_box,
         viseme_key=req.viseme_key,
         dh_task_id=req.dh_task_id,
         error=req.error,

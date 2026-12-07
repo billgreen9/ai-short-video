@@ -25,6 +25,10 @@ import { VIDEO_RESOLUTIONS, useSettingsStore } from './settingsStore';
 export interface CanvasNodeData extends Record<string, unknown> {
   kind: string;
   prompt: string;
+  /** 中文提示词（编辑源）；prompt 为保存时自动翻译出的英文 */
+  promptZh?: string;
+  /** promptZh 中已翻译进 prompt 的版本标记 */
+  promptZhSynced?: string;
   params: Record<string, unknown>;
   assetUrl?: string;
   title?: string;
@@ -145,6 +149,8 @@ function toFlowNodes(graph: GraphJSON): CanvasNode[] {
     data: {
       kind: node.type,
       prompt: node.data?.prompt ?? '',
+      promptZh: node.data?.promptZh,
+      promptZhSynced: node.data?.promptZhSynced,
       params: node.data?.params ?? {},
       assetUrl: node.data?.assetUrl,
       title: node.data?.title,
@@ -179,6 +185,8 @@ function toGraphJSON(
       position: { x: node.position.x, y: node.position.y },
       data: {
         prompt: node.data.prompt ?? '',
+        ...(node.data.promptZh ? { promptZh: node.data.promptZh } : {}),
+        ...(node.data.promptZhSynced ? { promptZhSynced: node.data.promptZhSynced } : {}),
         params: node.data.params ?? {},
         ...(node.data.assetUrl ? { assetUrl: node.data.assetUrl } : {}),
         ...(node.data.title ? { title: node.data.title } : {}),
@@ -661,6 +669,11 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
   save: async () => {
     const { graphId, revision, nodes, edges, viewport, saving } = get();
     if (!graphId || saving === 'conflict') return;
+    if (saving === 'saving') {
+      // 保存中（可能在翻译提示词）：等本次完成后再提交最新改动，避免同版本并发
+      scheduleSave(get);
+      return;
+    }
     set({ saving: 'saving' });
     try {
       const result = await api.saveGraph(
@@ -668,6 +681,17 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
         revision,
         toGraphJSON(nodes, edges, viewport),
       );
+      const patches = result.prompts ?? {};
+      if (Object.keys(patches).length) {
+        // 服务端把中文提示词翻译成了英文：同步回本地节点
+        set({
+          nodes: get().nodes.map((node) =>
+            patches[node.id]
+              ? { ...node, data: { ...node.data, ...patches[node.id] } }
+              : node,
+          ),
+        });
+      }
       set({ revision: result.revision, saving: 'saved' });
     } catch (error) {
       if (error instanceof api.ApiError && error.code === 'REVISION_CONFLICT') {

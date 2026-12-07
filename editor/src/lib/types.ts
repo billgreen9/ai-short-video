@@ -38,6 +38,10 @@ export interface GraphNodeJSON {
   size?: { width: number; height: number } | null;
   data: {
     prompt?: string;
+    /** 中文提示词（编辑源）；prompt 为保存时自动翻译出的英文 */
+    promptZh?: string;
+    /** promptZh 中已翻译进 prompt 的版本标记 */
+    promptZhSynced?: string;
     params?: Record<string, unknown>;
     assetUrl?: string;
     title?: string;

@@ -46,7 +46,7 @@ export function statusKind(status: string): string {
   if (status === 'APPROVED' || status === 'READY' || status === 'SCRIPT_READY') return 'ok';
   if (status === 'REJECTED' || status === 'FAILED') return 'err';
   if (status === 'RUNNING' || status === 'RENDERING') return 'run';
-  if (['QUEUED', 'PENDING', 'WAITING_REVIEW', 'AWAITING_REVIEW', 'SKIPPED', 'CANDIDATE', 'CLAIMED'].includes(status)) return 'warn';
+  if (['QUEUED', 'PENDING', 'WAITING_REVIEW', 'AWAITING_REVIEW', 'SKIPPED', 'CANDIDATE', 'CLAIMED', 'PROMPT_QUEUED'].includes(status)) return 'warn';
   return '';
 }
 
@@ -56,6 +56,7 @@ const STATUS_CN: Record<string, string> = {
   READY: '可推进', COMPLETED: '已完成', FAILED: '失败', CANCELED: '已取消',
   PENDING: '待处理', RENDERING: '生成中', DONE: '已回写', SKIPPED: '已跳过',
   APPROVED: '已通过', REJECTED: '已退回', CANDIDATE: '待审', CLAIMED: '已领取',
+  PROMPT_QUEUED: '提示词排队',
 };
 export const cn = (s: string) => STATUS_CN[s] || s;
 

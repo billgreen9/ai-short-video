@@ -114,10 +114,9 @@ export type TalkTask = {
   sequence: number;
   speaker: string;
   dialogue: string;
-  bust: { path: string | null; url: string | null; media_url: string | null; size: string | null; box: Box; canvas: string };
+  image: { asset_id: number | null; path: string | null; url: string | null; media_url: string | null; spec: string };
   audio: { path: string | null; url: string | null; media_url: string | null; duration_sec: number | null };
-  head_box: Partial<Box>;
-  mouth_box: Partial<Box>;
+  crop_box: Partial<Box>;
   video: { path: string | null; url: string | null; duration_sec: number | null };
   viseme_key: string;
   dh_task_id: string;
@@ -125,6 +124,8 @@ export type TalkTask = {
   token: string;
   workbench_url: string;
   error: string | null;
+  created_at: string | null;
+  updated_at: string | null;
 };
 
 export type Shot = {
@@ -143,21 +144,63 @@ export type Shot = {
   background_description: string;
   composition: string;
   camera_motion: string;
+  group_tag: string;
   status: string;
   needs_talking: boolean;
-  current_asset: Asset | null;
-  versions: Asset[];
   audio_url: string | null;
   audio_duration_sec: number | null;
   duration_sec: number | null;
   estimated_duration: number | null;
-  bust_box: Partial<Box>;
-  head_box: Partial<Box>;
-  mouth_box: Partial<Box>;
-  bust_asset: Asset | null;
-  talk_asset: Asset | null;
   clip_asset: Asset | null;
   talk_task: TalkTask | null;
+};
+
+/* ---------- 画布（v5.4：图片节点 + 口型视频节点 + 视觉依赖边） ---------- */
+export type CanvasRef = { asset_id: number; label: string; url: string | null };
+
+export type CanvasShotBrief = {
+  id: number;
+  sequence: number;
+  speaker_id: string | null;
+  dialogue: string;
+  needs_talking: boolean;
+};
+
+export type CanvasNode = {
+  id: number;
+  node_key: string;
+  kind: 'IMAGE' | 'VIDEO';
+  group_tag: string;
+  shot_id: number | null;
+  prompt: string;
+  /** 中文提示词（原画布编辑源）；prompt 为自动翻译出的英文 */
+  prompt_zh: string | null;
+  status: string;
+  error: string | null;
+  x: number;
+  y: number;
+  current_asset: Asset | null;
+  versions: Asset[];
+  refs: CanvasRef[];
+  missing_upstream: string[];
+  shots: CanvasShotBrief[];
+  talk: TalkTask | null;
+  clip_asset: Asset | null;
+};
+
+export type CanvasEdge = { id: number; source_id: number; target_id: number };
+
+export type CanvasView = {
+  story_id: number;
+  stage: string;
+  video_target: string;
+  size: string;
+  /** 原画布（editor）入口：graph_id + 独立窗口 URL */
+  editor: { graph_id: number | null; url: string | null };
+  nodes: CanvasNode[];
+  edges: CanvasEdge[];
+  stats: { image_nodes: number; image_adopted: number; video_nodes: number; video_done: number };
+  gate: Gate;
 };
 
 export type ScriptInfo = {
@@ -250,6 +293,10 @@ export const api = {
   editRaw: (id: number, patch: { raw_text?: string; title?: string }) =>
     put<Story>(`/stories/${id}/raw`, patch),
   resplit: (id: number) => post<{ queued: Job[] }>(`/stories/${id}/split`),
+  mergeShots: (shot_ids: number[]) =>
+    post<{ group_tag: string; shot_ids: number[] }>('/shots/merge', { shot_ids }),
+  unmergeShots: (shot_ids: number[]) =>
+    post<{ changed: number }>('/shots/unmerge', { shot_ids }),
   start: (id: number) => post<{ jobs: number[] }>(`/stories/${id}/start`),
   advance: (id: number, force = false) => post<{ stage: string; jobs: number[] }>(`/stories/${id}/advance`, { force }),
   regress: (id: number) => post<{ stage: string }>(`/stories/${id}/regress`),
@@ -277,12 +324,16 @@ export const api = {
     post<{ review_status: string }>(`/assets/${assetId}/review`, { passed, note }),
   useAsset: (assetId: number) => post<{ version: number }>(`/assets/${assetId}/use`),
 
-  setBoxes: (shotId: number, boxes: Record<string, Partial<Box> | null>) =>
-    put<Shot>(`/shots/${shotId}/boxes`, boxes),
-  buildBust: (shotId: number, bust?: Box) =>
-    post<{ asset_id: number; url: string | null; path: string; size: string; box: Box }>(
-      `/shots/${shotId}/bust`, { bust_box: bust ?? null }),
-  openTalkTask: (shotId: number) => post<TalkTask>(`/shots/${shotId}/talk-task`),
+  /* ---- 画布（生成/选版在原画布独立窗口，这里只同步摘要与口型节点） ---- */
+  canvas: (storyId: number) => call<CanvasView>(`/stories/${storyId}/canvas`),
+  syncCanvas: (storyId: number) =>
+    post<{ sync: Record<string, unknown>; pulled: Record<string, number>; editor: CanvasView['editor'] }>(
+      `/stories/${storyId}/canvas/sync`),
+  createTalkNode: (nodeId: number, shotId: number) =>
+    post<{ node_id: number; node_key: string; status: string }>(`/canvas/nodes/${nodeId}/talk`, { shot_id: shotId }),
+  retryNode: (nodeId: number) => post<{ node_id: number }>(`/canvas/nodes/${nodeId}/retry`),
+  deleteNode: (nodeId: number) => call<{ deleted: number }>(`/canvas/nodes/${nodeId}`, { method: 'DELETE' }),
+
   talkTasks: (storyId?: number) => call<{ tasks: TalkTask[] }>(`/talk-tasks${storyId ? `?story_id=${storyId}` : ''}`),
   skipTask: (taskNo: string, error?: string) => post<TalkTask>(`/talk-tasks/${taskNo}/skip`, { error }),
 

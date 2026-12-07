@@ -18,6 +18,12 @@ _SYSTEM_PROMPT = (
     "只输出译文本身，不要引号、解释或前后缀。"
 )
 
+_SYSTEM_PROMPT_ZH = (
+    "你是画面提示词翻译器。把用户给出的英文图像/视频生成提示词翻译成简洁、通俗的中文，"
+    "保留人物、风格、镜头、光线、构图等信息；image 1、image 2 这类指代保持不变。"
+    "只输出译文本身，不要引号、解释或前后缀。"
+)
+
 
 def has_chinese(text: str) -> bool:
     return bool(_CJK.search(text or ""))
@@ -70,3 +76,43 @@ def translate_with_fallback(prompt: str, model: str | None = None) -> str:
     except ProviderError as exc:
         log.warning("提示词翻译失败，改用原提示词: %s", exc)
         return prompt
+
+
+def translate_to_chinese(prompt: str, model: str | None = None) -> str:
+    """把英文提示词翻译为中文（编辑面板展示用）；已含中文原样返回。"""
+    if has_chinese(prompt):
+        return prompt
+    if not config.ARK_PROMPT_API_KEY:
+        raise ProviderError("未配置 ARK_API_KEY，无法把提示词翻译为中文")
+    payload = {
+        "model": (model or "").strip() or config.ARK_PROMPT_MODEL,
+        "messages": [
+            {"role": "system", "content": _SYSTEM_PROMPT_ZH},
+            {"role": "user", "content": prompt},
+        ],
+        "temperature": 0.1,
+    }
+    try:
+        response = requests.post(
+            f"{config.ARK_BASE_URL}/chat/completions",
+            headers={
+                "Authorization": f"Bearer {config.ARK_PROMPT_API_KEY}",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+            timeout=config.ARK_PROMPT_TIMEOUT,
+        )
+    except requests.RequestException as exc:
+        raise ProviderError(f"提示词翻译请求失败: {exc}") from exc
+    if response.status_code != 200:
+        raise ProviderError(
+            f"提示词翻译返回 {response.status_code}: {response.text[:300]}"
+        )
+    try:
+        content = response.json()["choices"][0]["message"]["content"]
+    except (ValueError, KeyError, IndexError, TypeError) as exc:
+        raise ProviderError(f"提示词翻译响应解析失败: {response.text[:300]}") from exc
+    translated = str(content or "").strip().strip('"“”')
+    if not translated:
+        raise ProviderError("提示词翻译返回空结果")
+    return translated

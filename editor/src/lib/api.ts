@@ -40,6 +40,10 @@ const jsonInit = (method: string, body: unknown): RequestInit => ({
 
 export const listNodeTypes = () => request<{ items: NodeSpec[] }>('/api/node-types');
 
+/** 中文提示词 → 英文（生成前同步，后端执行时还会兜底翻译） */
+export const translatePromptEn = (text: string) =>
+  request<{ text: string }>('/api/prompts/translate-en', jsonInit('POST', { text }));
+
 export const listGraphs = (limit = 20) =>
   request<{ items: GraphSummary[]; has_next: boolean; next_before_id: number | null }>(
     `/api/graphs?limit=${limit}`,
@@ -57,7 +61,7 @@ export const deleteGraph = (id: number) =>
   request<{ ok: boolean }>(`/api/graphs/${id}`, { method: 'DELETE' });
 
 export const saveGraph = (id: number, revision: number, graph: GraphJSON) =>
-  request<{ revision: number; updated_at: string }>(
+  request<{ revision: number; updated_at: string; prompts?: Record<string, Record<string, string>> }>(
     `/api/graphs/${id}/graph`,
     jsonInit('PUT', { revision, graph }),
   );

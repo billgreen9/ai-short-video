@@ -59,9 +59,8 @@ export default function Entry({ data, skeleton, run, reload, created }: ViewProp
   const genAll: [number, string][] = [
     [data.characters.filter((c) => c.current_asset).length, '角色图'],
     [data.scenes.filter((s) => s.current_asset).length, '场景图'],
-    [data.shots.filter((s) => s.current_asset).length, '融合图'],
-    [data.shots.filter((s) => s.bust_asset).length, '胸像'],
-    [data.shots.filter((s) => s.talk_asset).length, '口型视频'],
+    [data.shots.filter((s) => s.clip_asset).length, '分镜成片'],
+    [data.shots.filter((s) => s.talk_task).length, '口型任务'],
   ];
   const gen = genAll.filter(([n]) => n > 0);
 

@@ -1,10 +1,14 @@
 """故事 / 剧本 / 拆分镜领域服务：LLM 调用 + 结构化校验 + 落库。
 
 Activity 层每次调用自行开启 DB 会话；本服务只接收 session 做业务读写。
+
+分镜以结构化镜头行存储（pl_shot），人工订正按字段走 update_record；
+合并分镜组是人工操作（merge_shots / unmerge_shots），拆分镜不自动分组。
 """
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from typing import Any
 
 from sqlalchemy import delete
@@ -185,6 +189,7 @@ def _persist_split(session: Session, story: Story, result: SplitScriptResult) ->
             visual_description=spec.visual_description,
             background_description=spec.background_description,
             composition=spec.composition,
+            camera_motion=spec.camera_motion,
             estimated_duration=spec.estimated_duration,
             needs_lipsync=needs_lipsync,
         ))
@@ -263,3 +268,69 @@ def update_record(session: Session, kind: str, pk: int, patch: dict[str, Any]) -
         session.refresh(obj)
         log.info("人工订正 %s#%s 字段=%s", kind, pk, ",".join(changed))
     return obj
+
+
+# ---------- 合并分镜组：同组镜头共用一张融合图（人工操作，拆分镜不自动分组） ----------
+
+def _next_group_tag(session: Session, story_id: int) -> str:
+    tags = {
+        t for (t,) in session.query(Shot.group_tag)
+        .filter(Shot.story_id == story_id, Shot.group_tag != "").distinct()
+    }
+    n = 1
+    while f"分镜{n}" in tags:
+        n += 1
+    return f"分镜{n}"
+
+
+def _dissolve_singletons(session: Session, story_id: int) -> None:
+    """合并/取消后只剩 1 个成员的组失去共用意义，自动散组（标签清空）。"""
+    shots = session.query(Shot).filter(Shot.story_id == story_id, Shot.group_tag != "").all()
+    count = Counter(s.group_tag for s in shots)
+    for s in shots:
+        if count[s.group_tag] <= 1:
+            s.group_tag = ""
+    session.flush()
+
+
+def _load_shots(session: Session, shot_ids: list[int]) -> list[Shot]:
+    if len(set(shot_ids)) < 2:
+        raise InvalidOutput("至少勾选两个镜头才能合并")
+    shots = [session.get(Shot, i) for i in shot_ids]
+    missing = [i for i, s in zip(shot_ids, shots) if s is None]
+    if missing:
+        raise NotFound(f"镜头不存在: {missing}")
+    story_ids = {s.story_id for s in shots}
+    if len(story_ids) != 1:
+        raise InvalidOutput("只能合并同一个故事里的镜头")
+    return sorted(shots, key=lambda s: s.sequence)
+
+
+def merge_shots(session: Session, shot_ids: list[int]) -> dict:
+    """把勾选的镜头合并成一个分镜组（新编号）；被拆走的旧组剩 1 人自动散组。"""
+    shots = _load_shots(session, shot_ids)
+    tag = _next_group_tag(session, shots[0].story_id)
+    for s in shots:
+        s.group_tag = tag
+    _dissolve_singletons(session, shots[0].story_id)
+    session.commit()
+    log.info("合并分镜 %s：shots=%s", tag, [s.shot_id for s in shots])
+    return {"group_tag": tag, "shot_ids": [s.id for s in shots]}
+
+
+def unmerge_shots(session: Session, shot_ids: list[int]) -> dict:
+    """把勾选的镜头移出所在分镜组（各自独立出图）。"""
+    shots = [session.get(Shot, i) for i in shot_ids]
+    if any(s is None for s in shots):
+        raise NotFound("有镜头不存在")
+    story_ids = {s.story_id for s in shots if s}
+    if len(story_ids) != 1:
+        raise InvalidOutput("只能操作同一个故事里的镜头")
+    changed = 0
+    for s in shots:
+        if s and s.group_tag:
+            s.group_tag = ""
+            changed += 1
+    _dissolve_singletons(session, story_ids.pop())
+    session.commit()
+    return {"changed": changed}

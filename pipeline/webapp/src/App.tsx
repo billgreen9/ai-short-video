@@ -4,16 +4,17 @@ import { Chip, Confirm, Toaster, cn, notify, statusKind, useAutoReload, type Run
 import Entry from './views/Entry';
 import Script from './views/Script';
 import Assets from './views/Assets';
-import Compose from './views/Compose';
-import Talking from './views/Talking';
+import Canvas from './views/Canvas';
 import Deliver from './views/Deliver';
 
 const VIEW_BY_STAGE: Record<string, ComponentType<ViewProps>> = {
   DRAFT: Entry,
   SCRIPT: Script,
   ASSETS: Assets,
-  COMPOSITION: Compose,
-  TALKING: Talking,
+  CANVAS: Canvas,
+  // 旧故事可能还停在已废弃阶段，统一落到画布
+  COMPOSITION: Canvas,
+  TALKING: Canvas,
   MATERIALS: Deliver,
   DONE: Deliver,
 };
@@ -21,6 +22,10 @@ const VIEW_BY_STAGE: Record<string, ComponentType<ViewProps>> = {
 const GROUP_CN: Record<string, string> = { text: '文本', image: '图片', audio: '配音', video: '视频' };
 
 export default function App() {
+  const qs = new URLSearchParams(window.location.search);
+  const qStory = Number(qs.get('story') || 0) || null;
+  const qStage = qs.get('stage');
+
   const run = useCallback<RunFn>(async (fn, ok) => {
     try {
       const r = await fn();
@@ -35,9 +40,9 @@ export default function App() {
   const [skeleton, setSkeleton] = useState<Skeleton | null>(null);
   const [stories, setStories] = useState<Story[]>([]);
   const [queue, setQueue] = useState<QueueView['by_group']>({});
-  const [storyId, setStoryId] = useState<number | null>(null);
+  const [storyId, setStoryId] = useState<number | null>(qStory);
   const [data, setData] = useState<StageView | null>(null);
-  const [viewStage, setViewStage] = useState('DRAFT');
+  const [viewStage, setViewStage] = useState(qStage || 'DRAFT');
   const [forced, setForced] = useState<string[] | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -182,7 +187,7 @@ export default function App() {
 
         <main className="main">
           <div className="steps">
-            {(skeleton?.order || ['DRAFT', 'SCRIPT', 'ASSETS', 'COMPOSITION', 'TALKING', 'MATERIALS', 'DONE']).map((st, i) => (
+            {(skeleton?.order || ['DRAFT', 'SCRIPT', 'ASSETS', 'CANVAS', 'MATERIALS', 'DONE']).map((st, i) => (
               <div
                 key={st}
                 className={`step ${i < currentIdx ? 'done' : ''} ${i === currentIdx ? 'current' : ''} ${viewStage === st ? 'viewing' : ''}`}
@@ -227,8 +232,8 @@ const EMPTY_STORY: Story = {
   counts: { characters: 0, scenes: 0, shots: 0, speaking: 0 },
 };
 const EMPTY_SKELETON: Skeleton = {
-  order: ['DRAFT', 'SCRIPT', 'ASSETS', 'COMPOSITION', 'TALKING', 'MATERIALS', 'DONE'],
-  labels: { DRAFT: '录入原文', SCRIPT: '拆分镜确认', ASSETS: '角色/场景图确认', COMPOSITION: '融合图与口型区确认', TALKING: '口型视频交接', MATERIALS: '素材交付', DONE: '完成' },
+  order: ['DRAFT', 'SCRIPT', 'ASSETS', 'CANVAS', 'MATERIALS', 'DONE'],
+  labels: { DRAFT: '录入原文', SCRIPT: '分镜确认', ASSETS: '角色/场景图', CANVAS: '画布', MATERIALS: '素材交付', DONE: '已完成' },
   groups: ['text', 'image', 'audio', 'video'], job_kinds: [], sizes: {},
   video_target: '360x640', review_enabled: true,
 };

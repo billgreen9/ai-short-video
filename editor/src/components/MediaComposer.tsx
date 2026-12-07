@@ -11,6 +11,7 @@ import {
 } from 'react';
 
 import { IMAGE_DEFAULT_SIZE, IMAGE_SIZES, formatImageSize } from '../lib/imageSizes';
+import * as api from '../lib/api';
 import type { MentionRef } from '../lib/types';
 import { useEditorStore } from '../store/editorStore';
 import {
@@ -132,6 +133,9 @@ export function MediaComposer() {
   const internalNode = useInternalNode(composerFor ?? '');
   const viewport = useViewport();
 
+  // 双语提示词：中文(promptZh)是编辑源，英文(prompt)由保存时自动翻译生成
+  const [langPref, setLangPref] = useState<'zh' | 'en' | null>(null);
+
   useEffect(() => {
     setSettingsOpen(false);
     setRefMenuOpen(false);
@@ -139,6 +143,7 @@ export function MediaComposer() {
     setRefsDragOver(false);
     setMentionAt(null);
     setMentionLevel(null);
+    setLangPref(null);
   }, [composerFor]);
 
   useEffect(() => () => window.clearTimeout(refTipTimer.current), []);
@@ -191,6 +196,18 @@ export function MediaComposer() {
   const status = run?.status ?? 'idle';
   const busy = status === 'pending' || status === 'running';
   const isVideo = node.data.kind === 'video_gen';
+
+  const promptText = node.data.prompt ?? '';
+  const promptZhText = node.data.promptZh ?? '';
+  const hasZh = /[\u4e00-\u9fff\u3400-\u4dbf]/.test(promptZhText);
+  // 有中文提示词时默认展示中文（编辑源），可切到英文看翻译结果
+  const zhView = hasZh && (langPref ?? 'zh') === 'zh';
+  const activePrompt = zhView ? promptZhText : promptText;
+
+  const togglePromptLang = () => {
+    if (!hasZh) return;
+    setLangPref(zhView ? 'en' : 'zh');
+  };
 
   const sameKindIndex =
     nodes
@@ -420,17 +437,19 @@ export function MediaComposer() {
         title: option.title,
         url: option.url,
       };
+      const nextText = spliceMentionText(activePrompt);
       updateNodeData(id, {
-        prompt: spliceMentionText(node.data.prompt ?? ''),
-        mentions: [...nextMentions, next],
+        ...(zhView ? { promptZh: nextText } : { prompt: nextText }),
         ...(already ? {} : { refUrls: [...(node.data.refUrls ?? []), option.url] }),
+        mentions: [...nextMentions, next],
       });
     } else {
       const nextMentions = mentions.filter(
         (item) => !(item.kind === 'text' && item.nodeId === option.nodeId),
       );
+      const nextText = spliceMentionText(activePrompt);
       updateNodeData(id, {
-        prompt: spliceMentionText(node.data.prompt ?? ''),
+        ...(zhView ? { promptZh: nextText } : { prompt: nextText }),
         mentions: [
           ...nextMentions,
           { nodeId: option.nodeId, kind: 'text', title: option.title },
@@ -470,7 +489,7 @@ export function MediaComposer() {
 
   const handlePromptChange = (event: ChangeEvent<HTMLTextAreaElement>) => {
     const value = event.target.value;
-    updateNodeData(id, { prompt: value });
+    updateNodeData(id, zhView ? { promptZh: value } : { prompt: value });
     const caret = event.target.selectionStart ?? value.length;
     const before = value.slice(0, caret);
     const at = before.lastIndexOf('@');
@@ -541,7 +560,7 @@ export function MediaComposer() {
     })();
   };
 
-  // 提交前把旧数据里的越界参数修正为引擎合法值；文本主体拼入提示词
+  // 提交前：修正越界参数、把文本主体拼进当前语言的提示词；中文有改动先同步翻译成英文
   const generate = () => {
     if (busy || blockReason) return;
     const paramPatch: Record<string, string | number> = {};
@@ -555,18 +574,33 @@ export function MediaComposer() {
       .filter((item) => item.kind === 'text')
       .map((item) => nodes.find((target) => target.id === item.nodeId)?.data.prompt?.trim() ?? '')
       .filter(Boolean);
-    const basePrompt = node.data.prompt ?? '';
-    const extra = textContents.filter((text) => !basePrompt.includes(text));
-    const nextPrompt = extra.length ? [basePrompt, ...extra].join('，') : basePrompt;
-    if (Object.keys(paramPatch).length || nextPrompt !== basePrompt) {
-      updateNodeData(id, {
-        ...(Object.keys(paramPatch).length
-          ? { params: { ...node.data.params, ...paramPatch } }
-          : {}),
-        ...(nextPrompt !== basePrompt ? { prompt: nextPrompt } : {}),
-      });
-    }
-    void requestRunNode(id);
+    void (async () => {
+      let baseEn = node.data.prompt ?? '';
+      let mergedZh = promptZhText;
+      const source = hasZh ? mergedZh : baseEn;
+      const extra = textContents.filter((text) => !source.includes(text));
+      if (extra.length) {
+        if (hasZh) {
+          mergedZh = [mergedZh, ...extra].join('，');
+          updateNodeData(id, { promptZh: mergedZh });
+        } else {
+          baseEn = [baseEn, ...extra].join('，');
+          updateNodeData(id, { prompt: baseEn });
+        }
+      }
+      if (hasZh && mergedZh.trim() && mergedZh.trim() !== (node.data.promptZhSynced ?? '').trim()) {
+        try {
+          const result = await api.translatePromptEn(mergedZh);
+          updateNodeData(id, { prompt: result.text, promptZhSynced: mergedZh.trim() });
+        } catch {
+          /* 翻译失败沿用旧英文，执行侧仍会兜底翻译 */
+        }
+      }
+      if (Object.keys(paramPatch).length) {
+        updateNodeData(id, { params: { ...node.data.params, ...paramPatch } });
+      }
+      void requestRunNode(id);
+    })();
   };
 
   // 拖动面板空白处 = 拖动节点卡片，两者保持相对位置一起移动
@@ -956,7 +990,7 @@ export function MediaComposer() {
         <textarea
           key={id}
           ref={promptRef}
-          className="composer-input"
+          className={`composer-input ${hasZh && !zhView ? 'is-en-view' : ''}`}
           rows={2}
           autoFocus
           placeholder={
@@ -964,7 +998,15 @@ export function MediaComposer() {
               ? '描述想要的视频效果，@ 引用主体，Enter 生成，Shift+Enter 换行'
               : '描述你想生成的图片，@ 引用主体，Enter 生成，Shift+Enter 换行'
           }
-          value={node.data.prompt ?? ''}
+          value={activePrompt}
+          readOnly={hasZh && !zhView}
+          title={
+            zhView
+              ? '中文提示词：直接修改，保存时自动翻译成英文'
+              : hasZh
+                ? '英文原文（只读，由中文自动翻译生成）；点「EN」按钮切回中文编辑'
+                : undefined
+          }
           onChange={handlePromptChange}
           onPaste={onPromptPaste}
           onKeyDown={(event) => {
@@ -1220,6 +1262,19 @@ export function MediaComposer() {
         <span className={`composer-state ${run?.error ? 'is-error' : ''}`}>
           {run?.error ?? (run?.elapsedMs ? `${(run.elapsedMs / 1000).toFixed(1)}s` : '')}
         </span>
+        {hasZh && (
+          <button
+            className={`prompt-lang ${zhView ? 'is-zh' : ''}`}
+            title={
+              zhView
+                ? '当前显示中文提示词（编辑源）；点击查看英文翻译'
+                : '当前显示英文翻译（只读）；点击切回中文提示词编辑'
+            }
+            onClick={togglePromptLang}
+          >
+            {zhView ? '中文' : 'EN'}
+          </button>
+        )}
         <button
           className={`composer-send ${busy ? 'is-stop' : ''}`}
           disabled={!busy && Boolean(blockReason)}

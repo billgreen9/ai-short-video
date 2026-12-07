@@ -17,7 +17,7 @@ from ..adapters.storage import download_url, local_asset_path, upload_file
 from ..common.errors import NotFound
 from ..config import settings
 from ..db.models import Asset, Character, Review, Scene, Shot, Story
-from ..prompts.image import build_character_prompt, build_composition_prompt, build_scene_prompt
+from ..prompts.image import build_character_prompt, build_scene_prompt
 from ..tools.runner import ToolGroup, ToolRunner
 
 log = logging.getLogger(__name__)
@@ -74,7 +74,7 @@ def _persist_candidate(
     suffix = {
         "CHARACTER": "portrait.png",
         "SCENE": "background.png",
-        "COMPOSITION": "composition.png",
+        "NODE": "node.png",
     }.get(asset_type, "image.png")
     path = local_asset_path(story_id, asset_type, ref_id, version, suffix)
     with open(path, "wb") as fh:
@@ -315,7 +315,7 @@ def regenerate_scene(session: Session, scene_id: int, note: str | None = None) -
     return outcome
 
 
-# ---------- 融合图（Phase 3）----------
+# ---------- 本地文件 ----------
 
 def _ensure_local(session: Session, asset: Asset) -> str | None:
     """确保资产有本地文件；只有远端 url 时下载到本地中转。"""
@@ -330,134 +330,6 @@ def _ensure_local(session: Session, asset: Asset) -> str | None:
         except Exception as exc:  # noqa: BLE001
             log.warning("参考图下载失败 asset_id=%s: %s", asset.id, exc)
     return None
-
-
-def _resolve_composition_refs(session: Session, story: Story, shot: Shot) -> tuple[list[Asset], list[str], str]:
-    """聚合参考资产：角色标准图（优先）+ 场景底图，≤4 张。"""
-    char_ids: list[str] = []
-    for cid in (shot.characters or []):
-        if cid and cid not in char_ids:
-            char_ids.append(cid)
-    if shot.speaker_id and shot.speaker_id not in char_ids:
-        char_ids.append(shot.speaker_id)
-
-    refs: list[Asset] = []
-    char_names: list[str] = []
-    char_map = {c.char_id: c for c in story.characters}
-    for cid in char_ids:
-        char = char_map.get(cid)
-        if char and char.current_asset_id:
-            asset = session.get(Asset, char.current_asset_id)
-            if asset:
-                refs.append(asset)
-                char_names.append(char.name or cid)
-
-    scene_name = ""
-    scene_map = {s.scene_id: s for s in story.scenes}
-    scene = scene_map.get(shot.scene_id or "")
-    if scene:
-        scene_name = scene.name or scene.scene_id
-        if scene.current_asset_id:
-            asset = session.get(Asset, scene.current_asset_id)
-            if asset:
-                refs.append(asset)
-
-    return refs[:4], char_names, scene_name
-
-
-def _composition_context(shot: Shot, scene_name: str, char_names: list[str]) -> str:
-    return "；".join(
-        p for p in [
-            f"场景：{scene_name}" if scene_name else "",
-            f"角色：{'、'.join(char_names)}" if char_names else "",
-            shot.visual_description,
-            shot.background_description,
-            shot.action,
-            shot.expression,
-            shot.emotion,
-            shot.dialogue,
-        ] if p
-    )
-
-
-def _build_composition(
-    session: Session,
-    *,
-    story: Story,
-    shot: Shot,
-    note: str | None = None,
-    force: bool = False,
-) -> GenerateOutcome:
-    refs, char_names, scene_name = _resolve_composition_refs(session, story, shot)
-    if not refs:
-        log.warning("镜头缺少可用参考资产，跳过融合图 shot_id=%s", shot.shot_id)
-        return GenerateOutcome(asset_id=None, status="PENDING", attempts=0)
-
-    ref_paths: list[str] = []
-    ref_ids: list[int] = []
-    for asset in refs:
-        local = _ensure_local(session, asset)
-        if local:
-            ref_paths.append(local)
-            ref_ids.append(asset.id)
-    if not ref_paths:
-        return GenerateOutcome(asset_id=None, status="PENDING", attempts=0)
-
-    base_notes = [note] if note and note.strip() else []
-    adapter = ImageAdapter()
-    context = _composition_context(shot, scene_name, char_names)
-
-    def render(prompt: str) -> bytes:
-        return adapter.edit_image(prompt, ref_paths, settings.comp_size)
-
-    return _generate_loop(
-        session,
-        story_id=story.id,
-        asset_type="COMPOSITION",
-        ref_type="shot",
-        ref_id=shot.shot_id,
-        prompt_builder=lambda repair_notes: build_composition_prompt(
-            shot, scene_name, char_names, base_notes + repair_notes
-        ),
-        context=context,
-        size=settings.comp_size,
-        adapter=adapter,
-        render=render,
-        source_asset_ids=ref_ids,
-        force=force,
-    )
-
-
-def generate_composition_assets(session: Session, story_id: int) -> dict:
-    story = session.get(Story, story_id)
-    if story is None:
-        raise NotFound(f"故事不存在: {story_id}")
-    summary: dict[str, str] = {}
-
-    for shot in sorted(story.shots, key=lambda x: x.sequence):
-        outcome = _build_composition(session, story=story, shot=shot)
-        shot.status = outcome.status
-        if out := outcome.asset_id:
-            shot.current_asset_id = out
-        session.commit()
-        summary[shot.shot_id] = outcome.status
-
-    story.status = "COMPOSITION_READY"
-    session.commit()
-    return summary
-
-
-def regenerate_shot(session: Session, shot_id: int, note: str | None = None) -> GenerateOutcome:
-    shot = session.get(Shot, shot_id)
-    if shot is None:
-        raise NotFound(f"镜头不存在: {shot_id}")
-    story = session.get(Story, shot.story_id)
-    outcome = _build_composition(session, story=story, shot=shot, note=note, force=True)
-    shot.status = outcome.status
-    if out := outcome.asset_id:
-        shot.current_asset_id = out
-    session.commit()
-    return outcome
 
 
 # ---------- 查询（开发页数据源）----------
@@ -528,7 +400,7 @@ def apply_human_review(
 def use_version(session: Session, asset_id: int) -> Asset:
     """人工在版本对比后选用某张历史版本作为当前资产（只动指针，不删不提版本）。"""
     asset = get_asset(session, asset_id)
-    owner_type = {"CHARACTER": "character", "SCENE": "scene", "COMPOSITION": "shot"}.get(asset.asset_type)
+    owner_type = {"CHARACTER": "character", "SCENE": "scene"}.get(asset.asset_type)
     if owner_type != asset.ref_type:
         raise InvalidOutput(f"{asset.asset_type} 资产不支持设为当前版本")
     model = {"character": Character, "scene": Scene, "shot": Shot}[asset.ref_type]

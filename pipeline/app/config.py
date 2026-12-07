@@ -178,6 +178,10 @@ class Settings:
     dh_base_url: str = "http://127.0.0.1:7860"
     pipeline_base_url: str = "http://127.0.0.1:8012"
 
+    # ---- 原画布（editor，主应用）----
+    # 每个故事一张 sv_graph；生成/选版在原画布独立窗口完成，pipeline 只回流采用图
+    editor_base_url: str = "http://127.0.0.1:8010"
+
     # ---- 串行队列 ----
     queue_poll_interval: float = 1.5      # 无活可睡轮询秒数
     worker_groups: str = "text,image,audio,video"
@@ -325,6 +329,7 @@ def load_settings() -> Settings:
         log_level=_env("LOG_LEVEL", Settings.log_level),
         dh_base_url=_env("DH_BASE_URL", Settings.dh_base_url).rstrip("/"),
         pipeline_base_url=_env("PIPELINE_BASE_URL", Settings.pipeline_base_url).rstrip("/"),
+        editor_base_url=_env("EDITOR_BASE_URL", Settings.editor_base_url).rstrip("/"),
         queue_poll_interval=_env_float("QUEUE_POLL_INTERVAL", Settings.queue_poll_interval),
         worker_groups=_env("WORKER_GROUPS", Settings.worker_groups),
         worker_in_process=_env_bool("PIPELINE_WORKER", Settings.worker_in_process),

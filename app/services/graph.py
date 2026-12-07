@@ -56,7 +56,8 @@ def validate_graph(graph: dict) -> None:
             raise ApiError("INVALID_EDGE", f"节点 {source['id']} 没有输出端口 {edge.get('sourcePort')}")
         if in_port is None:
             raise ApiError("INVALID_EDGE", f"节点 {target['id']} 没有输入端口 {edge.get('targetPort')}")
-        if out_port["type"] != in_port["type"]:
+        # any 是通配输入（文本补提示词、图片/视频做参考都走它）
+        if out_port["type"] != in_port["type"] and in_port["type"] != "any":
             raise ApiError(
                 "INVALID_EDGE",
                 f"{source_spec['label']} 的 {out_port['type']} 不能连到 "
