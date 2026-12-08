@@ -40,6 +40,8 @@ def _clip_assets(session: Session, story: Story) -> list[tuple[Shot, Asset]]:
     pairs: list[tuple[Shot, Asset]] = []
     missing: list[str] = []
     for shot in sorted(story.shots, key=lambda x: x.sequence):
+        if shot.abandoned:
+            continue
         asset = _latest_asset(session, story.id, "CLIP", "shot", shot.shot_id)
         if asset is None or asset.review_status != "APPROVED":
             missing.append(shot.shot_id)
@@ -62,6 +64,14 @@ def _resolved(asset: Asset) -> str | None:
         except Exception as exc:  # noqa: BLE001
             log.warning("CLIP 下载失败 asset_id=%s: %s", asset.id, exc)
     return None
+
+
+def prepare_and_export(session: Session, story_id: int) -> dict:
+    """「合成导出」：先补齐可静态生成的镜头成片，再打包（说话镜头缺片仍会明确报错）。"""
+    from . import render_service
+
+    render_service.render_story_clips(session, story_id, force=False)
+    return export_materials(session, story_id)
 
 
 def export_materials(session: Session, story_id: int) -> dict:

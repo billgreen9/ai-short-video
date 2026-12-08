@@ -1,9 +1,9 @@
-"""逐镜头成片（MATERIALS 阶段）。
+"""逐镜头成片（由「分镜生成」页顶栏「合成导出」在 BOARDS 阶段触发）。
 
 - 说话镜头：数字人回传的**整帧成片**已是最终 CLIP（回调时直接落库），这里只复用；
   若任务被人工跳过，退回静帧 + 配音 + 字幕兜底出片。
-- 静默镜头：用画布采用的分镜图片出静态底片（轻微运镜 + 目标时长）。
-- 拼接/导出归 export_service（素材包），这里只按镜头备片。
+- 静默镜头：用镜头**主图**（current_asset_id）出静态底片（轻微运镜 + 目标时长）。
+- 放弃制作的镜头跳过；拼接/导出归 export_service（素材包），这里只按镜头备片。
 """
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from ..adapters.storage import download_url, upload_file
 from ..common.errors import NotFound
 from ..config import settings
 from ..db.models import Asset, Shot, Story
-from . import canvas_service, talk_service
+from . import talk_service
 from .asset_service import _ensure_local, _next_version
 
 log = logging.getLogger(__name__)
@@ -95,6 +95,9 @@ def _render_one_shot(
     media: MediaAdapter,
     force: bool,
 ) -> dict:
+    if shot.abandoned:
+        return {"shot_id": shot.shot_id, "status": "ABANDONED"}
+
     if not force:
         existing = _latest_asset(session, story.id, "CLIP", "shot", shot.shot_id)
         if existing and existing.review_status == "APPROVED":
@@ -109,9 +112,9 @@ def _render_one_shot(
         # 说话镜头以数字人整帧成片为准；没回传就留空，由闸门提示，不静默出静态片
         return {"shot_id": shot.shot_id, "status": "PENDING", "reason": "waiting_talk"}
 
-    image = canvas_service.image_asset_for_shot(session, shot)
+    image = session.get(Asset, shot.current_asset_id) if shot.current_asset_id else None
     if image is None:
-        return {"shot_id": shot.shot_id, "status": "PENDING", "reason": "no_image"}
+        return {"shot_id": shot.shot_id, "status": "PENDING", "reason": "no_main_image"}
     source_image = _ensure_local(session, image)
     if not source_image:
         return {"shot_id": shot.shot_id, "status": "PENDING", "reason": "image_unavailable"}

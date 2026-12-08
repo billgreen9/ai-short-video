@@ -37,7 +37,7 @@ export default function Deliver({ data, skeleton, run, reload }: ViewProps) {
     <>
       <div className="panel">
         <h2>
-          ⑥ 素材交付
+          素材交付
           <Chip kind={ready === total && total > 0 ? 'ok' : 'warn'}>{ready}/{total} 镜头已出片</Chip>
           {exporting && <Chip kind="run">合成任务排队/执行中</Chip>}
           {ex.version ? <Chip title="重复导出会递增版本，历史包留档">素材包 v{String(ex.version)} · {String(ex.total_sec ?? '—')}s</Chip> : <Chip>未导出</Chip>}

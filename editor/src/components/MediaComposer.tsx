@@ -108,6 +108,7 @@ export function MediaComposer() {
   const openAssetPicker = useEditorStore((state) => state.openAssetPicker);
   const startPickSource = useEditorStore((state) => state.startPickSource);
   const loadHistory = useEditorStore((state) => state.loadHistory);
+  const setToast = useEditorStore((state) => state.setToast);
 
   const fileRef = useRef<HTMLInputElement>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
@@ -200,14 +201,23 @@ export function MediaComposer() {
   const promptText = node.data.prompt ?? '';
   const promptZhText = node.data.promptZh ?? '';
   const hasZh = /[\u4e00-\u9fff\u3400-\u4dbf]/.test(promptZhText);
-  // 有中文提示词时默认展示中文（编辑源），可切到英文看翻译结果
-  const zhView = hasZh && (langPref ?? 'zh') === 'zh';
-  const activePrompt = zhView ? promptZhText : promptText;
+  const hasPrompt = Boolean(promptText.trim() || promptZhText.trim());
+  // 历史节点的中文可能落在英文层（prompt 含中文、promptZh 为空）：默认进中文视图并载入原文，
+  // 打开不写库，首次编辑才写 promptZh（读取回退，见 agreed A-01）
+  const legacyZhInPrompt =
+    !promptZhText.trim() && /[\u4e00-\u9fff\u3400-\u4dbf]/.test(promptText);
+  // 只在中文视图编辑，英文视图只读展示；切换视图不调翻译（省钱）。
+  // 默认：有中文编辑稿（含读取回退）进中文；只有英文或空节点时，有英文先看英文、空节点直接进中文编辑
+  const zhView =
+    (langPref ?? (promptZhText.trim() || legacyZhInPrompt ? 'zh' : promptText.trim() ? 'en' : 'zh')) ===
+    'zh';
+  const activePrompt = zhView ? promptZhText || (legacyZhInPrompt ? promptText : '') : promptText;
+  // flux 出图只认英文；其他支持中文的模型直接用中文
+  const needsEnglish = isVideo
+    ? String(node.data.params?.engine ?? '') === 'flux'
+    : String(node.data.params?.model ?? 'flux') === 'flux';
 
-  const togglePromptLang = () => {
-    if (!hasZh) return;
-    setLangPref(zhView ? 'en' : 'zh');
-  };
+  const togglePromptLang = () => setLangPref(zhView ? 'en' : 'zh');
 
   const sameKindIndex =
     nodes
@@ -588,12 +598,20 @@ export function MediaComposer() {
           updateNodeData(id, { prompt: baseEn });
         }
       }
-      if (hasZh && mergedZh.trim() && mergedZh.trim() !== (node.data.promptZhSynced ?? '').trim()) {
+      // flux 需要英文出图，提交前先把中文编辑稿翻译同步；其他模型直接用中文。
+      // 只有「译文确实不同于输入且不含中文」才写英文层与同步标记，否则提示后继续，避免中文被误写进英文层
+      if (needsEnglish && hasZh && mergedZh.trim() && mergedZh.trim() !== (node.data.promptZhSynced ?? '').trim()) {
         try {
           const result = await api.translatePromptEn(mergedZh);
-          updateNodeData(id, { prompt: result.text, promptZhSynced: mergedZh.trim() });
+          const translated = (result.text ?? '').trim();
+          const stillChinese = /[\u4e00-\u9fff\u3400-\u4dbf]/.test(translated);
+          if (translated && translated !== mergedZh.trim() && !stillChinese) {
+            updateNodeData(id, { prompt: result.text, promptZhSynced: mergedZh.trim() });
+          } else {
+            setToast('翻译失败，将影响出图质量');
+          }
         } catch {
-          /* 翻译失败沿用旧英文，执行侧仍会兜底翻译 */
+          setToast('翻译失败，将影响出图质量');
         }
       }
       if (Object.keys(paramPatch).length) {
@@ -990,22 +1008,34 @@ export function MediaComposer() {
         <textarea
           key={id}
           ref={promptRef}
-          className={`composer-input ${hasZh && !zhView ? 'is-en-view' : ''}`}
+          className={`composer-input ${zhView ? '' : 'is-en-view'}`}
           rows={2}
           autoFocus
           placeholder={
-            isVideo
-              ? '描述想要的视频效果，@ 引用主体，Enter 生成，Shift+Enter 换行'
-              : '描述你想生成的图片，@ 引用主体，Enter 生成，Shift+Enter 换行'
+            !zhView
+              ? promptText.trim()
+                ? ''
+                : needsEnglish
+                  ? '暂无英文提示词；点「中文」按钮输入中文，保存时自动翻译'
+                  : '该模型直接使用中文提示词，无英文版本'
+              : !promptZhText.trim() && promptText.trim()
+                ? needsEnglish
+                  ? '当前只有英文提示词；输入中文将作为编辑稿，保存时自动翻译更新英文'
+                  : '当前只有英文提示词；输入中文后保存将改用中文提示词'
+                : isVideo
+                  ? '描述想要的视频效果，@ 引用主体，Enter 生成，Shift+Enter 换行'
+                  : '描述你想生成的图片，@ 引用主体，Enter 生成，Shift+Enter 换行'
           }
           value={activePrompt}
-          readOnly={hasZh && !zhView}
+          readOnly={!zhView}
           title={
             zhView
-              ? '中文提示词：直接修改，保存时自动翻译成英文'
-              : hasZh
-                ? '英文原文（只读，由中文自动翻译生成）；点「EN」按钮切回中文编辑'
-                : undefined
+              ? needsEnglish
+                ? '中文提示词：直接修改，保存时自动翻译成英文（flux 只认英文）'
+                : '中文提示词：直接修改，该模型直接用中文出图'
+              : promptText.trim()
+                ? '英文提示词（只读，由中文自动翻译生成）；点「中文」按钮切回中文编辑'
+                : '英文提示词（只读）'
           }
           onChange={handlePromptChange}
           onPaste={onPromptPaste}
@@ -1262,13 +1292,13 @@ export function MediaComposer() {
         <span className={`composer-state ${run?.error ? 'is-error' : ''}`}>
           {run?.error ?? (run?.elapsedMs ? `${(run.elapsedMs / 1000).toFixed(1)}s` : '')}
         </span>
-        {hasZh && (
+        {hasPrompt && (
           <button
             className={`prompt-lang ${zhView ? 'is-zh' : ''}`}
             title={
               zhView
-                ? '当前显示中文提示词（编辑源）；点击查看英文翻译'
-                : '当前显示英文翻译（只读）；点击切回中文提示词编辑'
+                ? '当前编辑中文提示词；点击查看英文版本（只读）'
+                : '英文提示词只读，由中文自动翻译生成；点击切回中文编辑'
             }
             onClick={togglePromptLang}
           >

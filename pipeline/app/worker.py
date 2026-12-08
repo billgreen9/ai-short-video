@@ -23,6 +23,7 @@ from .db.models import Job, Story
 from .domain import (
     asset_service,
     audio_service,
+    board_service,
     canvas_service,
     export_service,
     job_service,
@@ -68,6 +69,9 @@ DISPATCH: dict[str, Callable[[Session, Job], Any]] = {
     "SCENE_ONE": lambda s, j: asset_service.regenerate_scene(s, _pk(j), _payload(j).get("note")),
     "AUDIO": lambda s, j: audio_service.synthesize_story_audio(s, j.story_id),
     "AUDIO_ONE": lambda s, j: audio_service.regenerate_shot_audio(s, _pk(j)),
+    "BOARD": lambda s, j: board_service.generate_missing_boards(s, j.story_id),
+    "BOARD_ONE": lambda s, j: board_service.generate_board(s, _pk(j), _payload(j).get("note")),
+    # 画布阶段已下线，NODE_* 仅保留给历史任务
     "NODE_PROMPT": lambda s, j: canvas_service.generate_missing_prompts(s, j.story_id),
     "NODE_PROMPT_ONE": lambda s, j: canvas_service.regenerate_prompt(s, _pk(j)),
     "NODE_IMAGE": lambda s, j: canvas_service.generate_node_image(
@@ -80,7 +84,7 @@ DISPATCH: dict[str, Callable[[Session, Job], Any]] = {
         render_service.render_shot(s, _pk(j), force=bool(_payload(j).get("force", True)))
         if j.ref_id else render_service.render_story_clips(s, j.story_id)
     ),
-    "EXPORT": lambda s, j: export_service.export_materials(s, j.story_id),
+    "EXPORT": lambda s, j: export_service.prepare_and_export(s, j.story_id),
 }
 
 

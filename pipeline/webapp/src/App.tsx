@@ -1,20 +1,24 @@
 import { useCallback, useEffect, useState, type ComponentType } from 'react';
 import { api, ApiError, type QueueView, type Skeleton, type StageView, type Story } from './api';
 import { Chip, Confirm, Toaster, cn, notify, statusKind, useAutoReload, type RunFn, type ViewProps } from './ui';
+import Home from './views/Home';
 import Entry from './views/Entry';
 import Script from './views/Script';
 import Assets from './views/Assets';
-import Canvas from './views/Canvas';
+import Shots from './views/Shots';
 import Deliver from './views/Deliver';
 
 const VIEW_BY_STAGE: Record<string, ComponentType<ViewProps>> = {
   DRAFT: Entry,
   SCRIPT: Script,
+  ROLES: Assets,
+  SCENES: Assets,
+  BOARDS: Shots,
+  // 旧故事可能还停在已废弃阶段，统一落到分镜生成列表
   ASSETS: Assets,
-  CANVAS: Canvas,
-  // 旧故事可能还停在已废弃阶段，统一落到画布
-  COMPOSITION: Canvas,
-  TALKING: Canvas,
+  CANVAS: Shots,
+  COMPOSITION: Shots,
+  TALKING: Shots,
   MATERIALS: Deliver,
   DONE: Deliver,
 };
@@ -45,6 +49,15 @@ export default function App() {
   const [viewStage, setViewStage] = useState(qStage || 'DRAFT');
   const [forced, setForced] = useState<string[] | null>(null);
   const [busy, setBusy] = useState(false);
+  // / 是功能主页，/studio/ 才是故事工作台：按路径决定，互不跳转
+  const isStudioPath = /^\/studio(\/|$)/.test(window.location.pathname);
+
+  // 老深链 /?story=xx 兼容：整页转到 /studio/ 下的同一参数
+  useEffect(() => {
+    if (!isStudioPath && window.location.search) {
+      window.location.replace(`/studio/${window.location.search}`);
+    }
+  }, [isStudioPath]);
 
   useEffect(() => {
     api.skeleton().then(setSkeleton).catch((e) => notify(String(e?.message || e), 'err'));
@@ -97,6 +110,21 @@ export default function App() {
     advance(false);
   }
 
+  const recentStory = stories.find((s) => s.id === storyId) || stories[0] || null;
+
+  function enterWorkspace(stage: string | null) {
+    window.location.assign(`/studio/${stage ? `?stage=${encodeURIComponent(stage)}` : ''}`);
+  }
+
+  if (!isStudioPath) {
+    return (
+      <>
+        <Toaster />
+        <Home recent={recentStory} onEnter={enterWorkspace} />
+      </>
+    );
+  }
+
   const currentIdx = skeleton?.order.indexOf(story?.stage || '') ?? -1;
   const viewingIdx = skeleton?.order.indexOf(viewStage) ?? 0;
   const queueIdle = !Object.values(queue).some((st) => Object.values(st).some((n) => n > 0));
@@ -128,6 +156,7 @@ export default function App() {
           </>
         )}
         <span className="spacer" />
+        <button className="ghost" title="返回功能主页（/）" onClick={() => window.location.assign('/')}>🏠 主页</button>
         {story && (
           <>
             <button className="ghost" title="回到上一阶段重做，已通过的素材不会被删" onClick={() => run(() => api.regress(story.id), '已回退一个阶段').then(refreshAll)}>↩ 回退</button>
@@ -187,7 +216,7 @@ export default function App() {
 
         <main className="main">
           <div className="steps">
-            {(skeleton?.order || ['DRAFT', 'SCRIPT', 'ASSETS', 'CANVAS', 'MATERIALS', 'DONE']).map((st, i) => (
+            {(skeleton?.order || ['DRAFT', 'SCRIPT', 'ROLES', 'SCENES', 'BOARDS', 'DONE']).map((st, i) => (
               <div
                 key={st}
                 className={`step ${i < currentIdx ? 'done' : ''} ${i === currentIdx ? 'current' : ''} ${viewStage === st ? 'viewing' : ''}`}
@@ -217,7 +246,7 @@ export default function App() {
               created={setStoryId}
             />
           ) : (
-            <View data={data} skeleton={skeleton ?? EMPTY_SKELETON} run={run} reload={refreshAll} created={setStoryId} />
+            <View data={data} skeleton={skeleton ?? EMPTY_SKELETON} run={run} reload={refreshAll} created={setStoryId} viewing={viewStage} />
           )}
         </main>
       </div>
@@ -232,8 +261,8 @@ const EMPTY_STORY: Story = {
   counts: { characters: 0, scenes: 0, shots: 0, speaking: 0 },
 };
 const EMPTY_SKELETON: Skeleton = {
-  order: ['DRAFT', 'SCRIPT', 'ASSETS', 'CANVAS', 'MATERIALS', 'DONE'],
-  labels: { DRAFT: '录入原文', SCRIPT: '分镜确认', ASSETS: '角色/场景图', CANVAS: '画布', MATERIALS: '素材交付', DONE: '已完成' },
+  order: ['DRAFT', 'SCRIPT', 'ROLES', 'SCENES', 'BOARDS', 'DONE'],
+  labels: { DRAFT: '录入原文', SCRIPT: '分镜确认', ROLES: '角色图', SCENES: '场景图', BOARDS: '分镜生成', DONE: '已完成' },
   groups: ['text', 'image', 'audio', 'video'], job_kinds: [], sizes: {},
   video_target: '360x640', review_enabled: true,
 };

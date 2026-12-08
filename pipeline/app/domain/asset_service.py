@@ -14,11 +14,11 @@ from sqlalchemy.orm import Session
 from ..adapters.image import ImageAdapter
 from ..adapters.review import ReviewAdapter, ReviewResult
 from ..adapters.storage import download_url, local_asset_path, upload_file
-from ..common.errors import NotFound
+from ..common.errors import InvalidOutput, NotFound
 from ..config import settings
 from ..db.models import Asset, Character, Review, Scene, Shot, Story
-from ..prompts.image import build_character_prompt, build_scene_prompt
 from ..tools.runner import ToolGroup, ToolRunner
+from . import prompt_service
 
 log = logging.getLogger(__name__)
 
@@ -215,7 +215,9 @@ def generate_character_assets(session: Session, story_id: int) -> dict:
             asset_type="CHARACTER",
             ref_type="character",
             ref_id=char.char_id,
-            prompt_builder=lambda repair_notes: build_character_prompt(char, repair_notes),
+            prompt_builder=lambda repair_notes, c=char, s=session: prompt_service.with_revision(
+                prompt_service.ensure_en(s, "character", c), repair_notes
+            ),
             context=_context_for_character(char),
             size=settings.char_size,
             adapter=adapter,
@@ -244,7 +246,9 @@ def generate_scene_assets(session: Session, story_id: int) -> dict:
             asset_type="SCENE",
             ref_type="scene",
             ref_id=scene.scene_id,
-            prompt_builder=lambda repair_notes: build_scene_prompt(scene, repair_notes),
+            prompt_builder=lambda repair_notes, sc=scene, s=session: prompt_service.with_revision(
+                prompt_service.ensure_en(s, "scene", sc), repair_notes
+            ),
             context=_context_for_scene(scene),
             size=settings.scene_size,
             adapter=adapter,
@@ -256,8 +260,6 @@ def generate_scene_assets(session: Session, story_id: int) -> dict:
         session.commit()
         summary[scene.scene_id] = outcome.status
 
-    story.status = "ASSETS_READY"
-    session.commit()
     return summary
 
 
@@ -275,7 +277,9 @@ def regenerate_character(session: Session, character_id: int, note: str | None =
         asset_type="CHARACTER",
         ref_type="character",
         ref_id=char.char_id,
-        prompt_builder=lambda repair_notes: build_character_prompt(char, base_notes + repair_notes),
+        prompt_builder=lambda repair_notes, c=char, s=session, b=base_notes: prompt_service.with_revision(
+            prompt_service.ensure_en(s, "character", c), b + repair_notes
+        ),
         context=_context_for_character(char),
         size=settings.char_size,
         adapter=adapter,
@@ -301,7 +305,9 @@ def regenerate_scene(session: Session, scene_id: int, note: str | None = None) -
         asset_type="SCENE",
         ref_type="scene",
         ref_id=scene.scene_id,
-        prompt_builder=lambda repair_notes: build_scene_prompt(scene, base_notes + repair_notes),
+        prompt_builder=lambda repair_notes, sc=scene, s=session, b=base_notes: prompt_service.with_revision(
+            prompt_service.ensure_en(s, "scene", sc), b + repair_notes
+        ),
         context=_context_for_scene(scene),
         size=settings.scene_size,
         adapter=adapter,

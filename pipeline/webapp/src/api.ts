@@ -61,6 +61,47 @@ export type Job = {
 
 export type Box = { x: number; y: number; w: number; h: number };
 
+/** 提示词三层：元提示词 → 中/英提示词 → 图片；三层都可改 */
+export type PromptData = { meta?: string; zh?: string; en?: string };
+export type PromptKind = 'character' | 'scene' | 'shot';
+export type PromptMode = 'single' | 'fusion';
+
+/** 镜头参考图（人工列表或默认角色+场景） */
+export type RefItem = {
+  asset_id: number;
+  kind: 'character' | 'scene' | 'shot';
+  label: string;
+  version?: number;
+  url?: string | null;
+  media_url?: string | null;
+};
+
+export type RefCandidateCell = RefItem & {
+  caption: string;
+  source_shot_id?: string;
+  sequence?: number;
+  is_main?: boolean;
+};
+
+export type RefCandidates = {
+  shot_id: string;
+  customized: boolean;
+  selected: number[];
+  characters: RefCandidateCell[];
+  scenes: RefCandidateCell[];
+  shots: RefCandidateCell[];
+};
+
+export type MainCandidates = {
+  shot_id: string;
+  current: number | null;
+  own: { asset_id: number; version: number; caption: string; is_current: boolean; url?: string | null; media_url?: string | null }[];
+  others: {
+    asset_id: number; version: number; source_shot_id: string; sequence: number;
+    caption: string; shared: boolean; is_current: boolean; url?: string | null; media_url?: string | null;
+  }[];
+};
+
 export type VoiceInfo = {
   voice_type: string;
   name: string;
@@ -68,6 +109,19 @@ export type VoiceInfo = {
   language?: string;
   voice_id?: string;
   resource_id?: string;
+  description?: string;
+  age_group?: string;
+  model?: string;
+  scene?: string;
+};
+
+/** 音色多条件检索（透传 video-cutter 音色库） */
+export type VoiceSearch = {
+  keyword?: string;
+  gender?: string;
+  language?: string;
+  age_group?: string;
+  model?: string;
 };
 
 export type Character = {
@@ -85,7 +139,7 @@ export type Character = {
   personality: string;
   speaking_style: string;
   voice: Record<string, string>;
-  portrait_prompt: Record<string, unknown>;
+  portrait_prompt: PromptData;
   current_asset: Asset | null;
   versions: Asset[];
 };
@@ -100,7 +154,7 @@ export type Scene = {
   lighting: string;
   color: string;
   activity_area: string;
-  background_prompt: Record<string, unknown>;
+  background_prompt: PromptData;
   current_asset: Asset | null;
   versions: Asset[];
 };
@@ -146,61 +200,26 @@ export type Shot = {
   camera_motion: string;
   group_tag: string;
   status: string;
+  abandoned: boolean;
+  prompt_mode: PromptMode | string;
   needs_talking: boolean;
+  /** 融合图提示词三层 */
+  image_prompt: PromptData;
+  /** 当前生效的参考图（默认角色+场景或人工列表） */
+  refs_effective: RefItem[];
+  /** 主图共享自其他分镜时的来源 */
+  main_shared: { from_shot_id: string; from_sequence: number } | null;
+  /** 当前主图（复用 current_asset_id）与全部版本 */
+  fusion_asset: Asset | null;
+  fusion_versions: Asset[];
+  /** 参考图：角色定妆图 + 场景空镜图 */
+  refs: { character?: Asset | null; scene?: Asset | null };
   audio_url: string | null;
   audio_duration_sec: number | null;
   duration_sec: number | null;
   estimated_duration: number | null;
   clip_asset: Asset | null;
   talk_task: TalkTask | null;
-};
-
-/* ---------- 画布（v5.4：图片节点 + 口型视频节点 + 视觉依赖边） ---------- */
-export type CanvasRef = { asset_id: number; label: string; url: string | null };
-
-export type CanvasShotBrief = {
-  id: number;
-  sequence: number;
-  speaker_id: string | null;
-  dialogue: string;
-  needs_talking: boolean;
-};
-
-export type CanvasNode = {
-  id: number;
-  node_key: string;
-  kind: 'IMAGE' | 'VIDEO';
-  group_tag: string;
-  shot_id: number | null;
-  prompt: string;
-  /** 中文提示词（原画布编辑源）；prompt 为自动翻译出的英文 */
-  prompt_zh: string | null;
-  status: string;
-  error: string | null;
-  x: number;
-  y: number;
-  current_asset: Asset | null;
-  versions: Asset[];
-  refs: CanvasRef[];
-  missing_upstream: string[];
-  shots: CanvasShotBrief[];
-  talk: TalkTask | null;
-  clip_asset: Asset | null;
-};
-
-export type CanvasEdge = { id: number; source_id: number; target_id: number };
-
-export type CanvasView = {
-  story_id: number;
-  stage: string;
-  video_target: string;
-  size: string;
-  /** 原画布（editor）入口：graph_id + 独立窗口 URL */
-  editor: { graph_id: number | null; url: string | null };
-  nodes: CanvasNode[];
-  edges: CanvasEdge[];
-  stats: { image_nodes: number; image_adopted: number; video_nodes: number; video_done: number };
-  gate: Gate;
 };
 
 export type ScriptInfo = {
@@ -312,7 +331,36 @@ export const api = {
   regenAudio: (id: number) => post(`/shots/${id}/audio/regenerate`),
   renderClips: (storyId: number) => post(`/stories/${storyId}/render`),
 
-  listVoices: () => call<{ volcano: VoiceInfo[]; custom: VoiceInfo[] }>('/voices'),
+  /* ---- 提示词三层（元提示词 → 中/英 → 图片） ---- */
+  savePrompt: (kind: PromptKind, id: number, patch: PromptData & { mode?: PromptMode | string }) =>
+    put<PromptData>(`/${kind}s/${id}/prompt`, patch),
+  genPrompt: (kind: PromptKind, id: number, meta?: string) =>
+    post<PromptData>(`/${kind}s/${id}/prompt/generate`, { meta }),
+  translatePrompt: (kind: PromptKind, id: number, payload: { meta?: string; zh: string; mode?: PromptMode | string }) =>
+    post<PromptData>(`/${kind}s/${id}/prompt/translate`, payload),
+
+  /* ---- 分镜生成（v5.7：单镜头 / 参考图 / 主图 / 放弃制作） ---- */
+  saveShotRefs: (id: number, payload: { asset_ids?: number[]; reset?: boolean }) =>
+    put<Shot>(`/shots/${id}/refs`, payload),
+  refCandidates: (id: number) => call<RefCandidates>(`/shots/${id}/ref-candidates`),
+  mainCandidates: (id: number) => call<MainCandidates>(`/shots/${id}/main-candidates`),
+  setShotMain: (id: number, assetId: number) => post<Shot>(`/shots/${id}/main`, { asset_id: assetId }),
+  abandonShot: (id: number, abandoned: boolean) => post<Shot>(`/shots/${id}/abandon`, { abandoned }),
+  promptDraft: (id: number, payload: { mode: PromptMode | string; meta?: string; zh?: string }) =>
+    post<PromptData & { mode?: string }>(`/shots/${id}/prompt/draft`, payload),
+  compose: (storyId: number) => post<{ queued: Job[] }>(`/stories/${storyId}/compose`),
+
+  /* ---- 融合图 / 口型（v5.6：不依赖画布） ---- */
+  generateBoards: (storyId: number) =>
+    post<{ queued: Job[] }>(`/stories/${storyId}/boards/generate`),
+  submitShotTalk: (shotId: number) => post<TalkTask>(`/shots/${shotId}/talk`),
+
+  listVoices: (q?: VoiceSearch) => {
+    const qs = q
+      ? Object.entries(q).filter(([, v]) => v && String(v).trim()).map(([k, v]) => `${k}=${encodeURIComponent(String(v).trim())}`).join('&')
+      : '';
+    return call<{ volcano: VoiceInfo[]; custom: VoiceInfo[]; total?: number; error?: string }>(`/voices${qs ? `?${qs}` : ''}`);
+  },
   previewVoice: (voiceType: string, text?: string) =>
     post<{ url: string; media_url: string; duration_sec: number; voice_type: string; voice_name: string }>(
       '/voices/preview', { voice_type: voiceType, text }),
@@ -324,16 +372,7 @@ export const api = {
     post<{ review_status: string }>(`/assets/${assetId}/review`, { passed, note }),
   useAsset: (assetId: number) => post<{ version: number }>(`/assets/${assetId}/use`),
 
-  /* ---- 画布（生成/选版在原画布独立窗口，这里只同步摘要与口型节点） ---- */
-  canvas: (storyId: number) => call<CanvasView>(`/stories/${storyId}/canvas`),
-  syncCanvas: (storyId: number) =>
-    post<{ sync: Record<string, unknown>; pulled: Record<string, number>; editor: CanvasView['editor'] }>(
-      `/stories/${storyId}/canvas/sync`),
-  createTalkNode: (nodeId: number, shotId: number) =>
-    post<{ node_id: number; node_key: string; status: string }>(`/canvas/nodes/${nodeId}/talk`, { shot_id: shotId }),
-  retryNode: (nodeId: number) => post<{ node_id: number }>(`/canvas/nodes/${nodeId}/retry`),
-  deleteNode: (nodeId: number) => call<{ deleted: number }>(`/canvas/nodes/${nodeId}`, { method: 'DELETE' }),
-
+  /* ---- 画布（已下线，仅保留口型任务查询） ---- */
   talkTasks: (storyId?: number) => call<{ tasks: TalkTask[] }>(`/talk-tasks${storyId ? `?story_id=${storyId}` : ''}`),
   skipTask: (taskNo: string, error?: string) => post<TalkTask>(`/talk-tasks/${taskNo}/skip`, { error }),
 
@@ -342,7 +381,7 @@ export const api = {
 };
 
 /** 素材地址优先用 asset-store，回退 pipeline 本地 /media 直出。 */
-export function srcOf(a: { url: string | null; media_url: string | null } | null): string {
+export function srcOf(a: { url?: string | null; media_url?: string | null } | null): string {
   if (!a) return '';
   return a.url || a.media_url || '';
 }

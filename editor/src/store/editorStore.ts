@@ -136,6 +136,9 @@ const initialPanelWidth = (() => {
 })();
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
+let savePromise: Promise<void> | null = null;
+let editSeq = 0; // 每次画布变更（scheduleSave 触发）递增，用于判断「最新改动是否已落盘」
+let savedSeq = 0; // 最近一次成功保存所对应的 editSeq
 
 function uid(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
@@ -205,12 +208,17 @@ function toGraphJSON(
   };
 }
 
-function scheduleSave(get: () => EditorState): void {
+function armSaveTimer(get: () => EditorState): void {
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
     saveTimer = null;
     void get().save();
   }, 800);
+}
+
+function scheduleSave(get: () => EditorState): void {
+  editSeq += 1;
+  armSaveTimer(get);
 }
 
 function specOf(specs: NodeSpec[], kind: string): NodeSpec | undefined {
@@ -467,6 +475,8 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
         saving: 'idle',
         loading: false,
       });
+      editSeq = 0;
+      savedSeq = 0;
       window.location.hash = `#/g/${detail.id}`;
       await get().refreshRuns();
       if (!get().graphs.some((graph) => graph.id === detail.id)) {
@@ -494,6 +504,8 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
       composerFor: null,
       saving: 'idle',
     });
+    editSeq = 0;
+    savedSeq = 0;
     window.location.hash = `#/g/${detail.id}`;
     const list = await api.listGraphs(20);
     set({ graphs: list.items });
@@ -670,35 +682,44 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
     const { graphId, revision, nodes, edges, viewport, saving } = get();
     if (!graphId || saving === 'conflict') return;
     if (saving === 'saving') {
-      // 保存中（可能在翻译提示词）：等本次完成后再提交最新改动，避免同版本并发
-      scheduleSave(get);
-      return;
+      // 保存中（可能在翻译提示词）：把在飞 Promise 交给调用方等待，仍有新改动则排队再存
+      if (editSeq !== savedSeq) armSaveTimer(get);
+      return savePromise ?? undefined;
     }
     set({ saving: 'saving' });
+    const seqAtStart = editSeq;
+    savePromise = (async () => {
+      try {
+        const result = await api.saveGraph(
+          graphId,
+          revision,
+          toGraphJSON(nodes, edges, viewport),
+        );
+        const patches = result.prompts ?? {};
+        if (Object.keys(patches).length) {
+          // 服务端把中文提示词翻译成了英文：同步回本地节点
+          set({
+            nodes: get().nodes.map((node) =>
+              patches[node.id]
+                ? { ...node, data: { ...node.data, ...patches[node.id] } }
+                : node,
+            ),
+          });
+        }
+        savedSeq = seqAtStart;
+        set({ revision: result.revision, saving: 'saved' });
+      } catch (error) {
+        if (error instanceof api.ApiError && error.code === 'REVISION_CONFLICT') {
+          set({ saving: 'conflict' });
+          return;
+        }
+        set({ saving: 'idle', toast: (error as Error).message });
+      }
+    })();
     try {
-      const result = await api.saveGraph(
-        graphId,
-        revision,
-        toGraphJSON(nodes, edges, viewport),
-      );
-      const patches = result.prompts ?? {};
-      if (Object.keys(patches).length) {
-        // 服务端把中文提示词翻译成了英文：同步回本地节点
-        set({
-          nodes: get().nodes.map((node) =>
-            patches[node.id]
-              ? { ...node, data: { ...node.data, ...patches[node.id] } }
-              : node,
-          ),
-        });
-      }
-      set({ revision: result.revision, saving: 'saved' });
-    } catch (error) {
-      if (error instanceof api.ApiError && error.code === 'REVISION_CONFLICT') {
-        set({ saving: 'conflict' });
-        return;
-      }
-      set({ saving: 'idle', toast: (error as Error).message });
+      await savePromise;
+    } finally {
+      savePromise = null;
     }
   },
 
@@ -799,11 +820,18 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
   runNode: async (id, force = false) => {
     const graphId = get().graphId;
     if (!graphId) return;
-    // 后端按数据库中已保存的画布执行，先落盘未保存的编辑（如提示词）
+    // 后端按数据库中已保存的画布执行：先冲掉防抖计时器，等可能在飞的保存归位；
+    // 在飞保存落的是旧数据，等它归位后若仍有新改动，补存一次再执行（最多两轮）
     if (saveTimer) {
       clearTimeout(saveTimer);
       saveTimer = null;
+    }
+    for (let attempt = 0; attempt < 2 && editSeq !== savedSeq; attempt += 1) {
       await get().save();
+      if (saveTimer) {
+        clearTimeout(saveTimer);
+        saveTimer = null;
+      }
     }
     if (force) {
       // 重新生成后默认展示最新版本

@@ -108,7 +108,9 @@ def build_composition_prompt(
     prompt = (
         f"Anime composite still, vertical 9:16. Place {chars} into the scene: {scene_name}. "
         f"Framing: {framing}. Action and mood: {desc}. "
-        "Exactly one character in frame, everyone else off-screen. "
+        "Exactly one character visible in the entire frame — no second person anywhere, "
+        "background empty of bystanders (no one behind the judge's bench or seated at the dock); "
+        "furniture alone must not include people. "
         "Keep the character's face, hairstyle and outfit identical to the reference portrait; "
         f"match the scene's light direction, color temperature and perspective; {ANIME_STYLE}. {WORLD_NOTE}."
     )

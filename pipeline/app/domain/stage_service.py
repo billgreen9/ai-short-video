@@ -3,7 +3,8 @@
 v5 里只有这里会写 `Story.stage`，而且只由人工点「确认推进」触发；
 worker 只跑阶段内的生成任务，绝不跨阶段自动推进。
 
-阶段：DRAFT → SCRIPT → ASSETS → CANVAS → MATERIALS → DONE
+阶段：DRAFT → SCRIPT → ROLES → SCENES → BOARDS → DONE
+（v5.7 起「素材交付」并入分镜生成：主图/提示词/配音/说话视频人工逐个确认，合成导出在 BOARDS 顶栏）
 """
 from __future__ import annotations
 
@@ -15,8 +16,8 @@ from sqlalchemy.orm import Session
 
 from ..common.errors import InvalidOutput, NotFound
 from ..common.stages import (
+    GROUP_IMAGE,
     GROUP_TEXT,
-    GROUP_VIDEO,
     STATUS_CANCELED,
     STATUS_FAILED,
     STATUS_READY,
@@ -26,8 +27,8 @@ from ..common.stages import (
     next_stage,
     prev_stage,
 )
-from ..db.models import Asset, CanvasNode, Shot, Story
-from . import canvas_service, job_service
+from ..db.models import Asset, Shot, Story
+from . import job_service
 from .job_service import Job
 
 log = logging.getLogger(__name__)
@@ -65,14 +66,6 @@ def _latest_shot_asset(session: Session, shot: Shot, asset_type: str) -> Asset |
     ).scalars().first()
 
 
-def _image_nodes(session: Session, story_id: int) -> list[CanvasNode]:
-    return list(session.execute(
-        select(CanvasNode)
-        .where(CanvasNode.story_id == story_id, CanvasNode.kind == "IMAGE")
-        .order_by(CanvasNode.id)
-    ).scalars())
-
-
 def gate(session: Session, story: Story) -> dict[str, Any]:
     """当前阶段的放行条件：blockers 为空才允许推进。"""
     stage = story.stage
@@ -98,44 +91,38 @@ def gate(session: Session, story: Story) -> dict[str, Any]:
         if orphan:
             blockers.append("镜头引用了不存在的场景：" + "、".join(orphan))
 
-    elif stage == "ASSETS":
-        pending = [c.name or c.char_id for c in story.characters if not _approved_current(session, c)]
-        pending += [s.name or s.scene_id for s in story.scenes if not _approved_current(session, s)]
-        if pending:
-            blockers.append("以下角色/场景图还未通过审核：" + "、".join(pending))
+    elif stage == "ROLES":
+        pending = [c.name or c.char_id for c in story.characters if not _approved_current(session, c, "CHARACTER")]
+        detail = {"characters": len(story.characters), "approved": len(story.characters) - len(pending)}
+        if not story.characters:
+            blockers.append("还没有角色，回上一阶段等拆分镜跑完")
+        elif pending:
+            blockers.append("以下角色定妆图还未确认：" + "、".join(pending))
 
-    elif stage == "CANVAS":
-        try:
-            # 原画布是生成/选版的唯一入口：先确保画布存在，再把选中版本回流为采用图
-            canvas_service.ensure_editor_canvas(session, story)
-            canvas_service.pull_editor_images(session, story)
-        except Exception:  # noqa: BLE001  画布联动失败不阻断闸门计算
-            log.exception("原画布联动失败 story=%s", story.id)
-        nodes = _image_nodes(session, story.id)
-        detail = {"image_nodes": len(nodes)}
-        if not nodes:
-            blockers.append("画布还没初始化（推进时自动建节点，重试一次即可）")
-        pending = []
-        for node in nodes:
-            asset = _asset_of(session, node.current_asset_id)
-            if asset is None or asset.review_status != APPROVED:
-                members = canvas_service.node_members(session, story, node)
-                label = node.group_tag or (f"#{members[0].sequence}" if members else f"节点{node.id}")
-                pending.append(label)
-        if pending:
-            blockers.append("以下分镜图片还没采用：" + "、".join(pending))
-        talk_pending = []
-        for shot in speaking_shots(story):
-            if _latest_shot_asset(session, shot, "CLIP") is None:
-                talk_pending.append(f"#{shot.sequence}")
+    elif stage == "SCENES":
+        pending = [s.name or s.scene_id for s in story.scenes if not _approved_current(session, s, "SCENE")]
+        detail = {"scenes": len(story.scenes), "approved": len(story.scenes) - len(pending)}
+        if not story.scenes:
+            blockers.append("还没有场景，回上一阶段等拆分镜跑完")
+        elif pending:
+            blockers.append("以下场景空镜图还未确认：" + "、".join(pending))
+
+    elif stage == "BOARDS":
+        shots = sorted(story.shots, key=lambda x: x.sequence)
+        active = [s for s in shots if not s.abandoned]
+        no_main = [f"#{s.sequence}" for s in active if not s.current_asset_id]
+        detail = {
+            "shots": len(shots),
+            "active": len(active),
+            "main": len(active) - len(no_main),
+            "abandoned": len(shots) - len(active),
+        }
+        if no_main:
+            blockers.append("以下镜头还没有主图：" + "、".join(no_main))
+        talk_pending = [f"#{s.sequence}" for s in speaking_shots(story)
+                        if not s.abandoned and _latest_shot_asset(session, s, "CLIP") is None]
         if talk_pending:
-            blockers.append("以下说话镜头还没有数字人成片：" + "、".join(talk_pending))
-
-    elif stage == "MATERIALS":
-        missing = [f"#{s.sequence}" for s in sorted(story.shots, key=lambda x: x.sequence)
-                   if not _latest_shot_asset(session, s, "CLIP")]
-        if missing:
-            blockers.append("以下镜头还没有成片文件：" + "、".join(missing))
+            blockers.append("以下说话镜头还没有镜头成片（未跳过说话视频时合成会中止；可点「跳过视频」用静帧兜底）：" + "、".join(talk_pending))
 
     return {"stage": stage, "ok": not blockers, "blockers": blockers, "detail": detail}
 
@@ -158,17 +145,11 @@ def enqueue_stage_work(session: Session, story: Story, stage: str, *, force: boo
             jobs.append(job_service.enqueue(session, story.id, "EXPAND", group=GROUP_TEXT))
         if force or not has_split:
             jobs.append(job_service.enqueue(session, story.id, "SPLIT", group=GROUP_TEXT))
-    elif stage == "ASSETS":
-        jobs.append(job_service.enqueue(session, story.id, "CHARACTER", group="image"))
-        jobs.append(job_service.enqueue(session, story.id, "SCENE", group="image"))
-    elif stage == "CANVAS":
-        canvas_service.sync_canvas(session, story)
-        canvas_service.ensure_editor_canvas(session, story)
-        jobs.append(job_service.enqueue(session, story.id, "NODE_PROMPT", group=GROUP_TEXT))
-    elif stage == "MATERIALS":
-        jobs.append(job_service.enqueue(session, story.id, "CLIP", group=GROUP_VIDEO))
-    elif stage == "DONE":
-        jobs.append(job_service.enqueue(session, story.id, "EXPORT", group=GROUP_VIDEO))
+    elif stage == "ROLES":
+        jobs.append(job_service.enqueue(session, story.id, "CHARACTER", group=GROUP_IMAGE))
+    elif stage == "SCENES":
+        jobs.append(job_service.enqueue(session, story.id, "SCENE", group=GROUP_IMAGE))
+    # BOARDS / DONE 不自动排队：图、提示词、配音、说话视频全部由人工在页面逐个触发
     return [j.id for j in jobs]
 
 

@@ -113,12 +113,32 @@ def topo_order(graph: dict) -> list[str]:
     return order
 
 
+def needs_english_prompt(node_type: str, data: dict) -> bool:
+    """flux 引擎只认英文提示词；其他模型都支持中文。"""
+    params = data.get("params") or {}
+    if node_type == "image_gen":
+        return str(params.get("model") or "flux") == "flux"
+    if node_type == "video_gen":
+        return str(params.get("engine") or "") == "flux"
+    return False
+
+
+def effective_prompt(node: dict) -> str:
+    """生成用提示词：flux 用英文层；支持中文的模型优先用中文编辑稿。"""
+    data = node.get("data") or {}
+    en = str(data.get("prompt") or "").strip()
+    zh = str(data.get("promptZh") or "").strip()
+    if not needs_english_prompt(str(node.get("type") or ""), data) and zh:
+        return zh
+    return en or zh
+
+
 def build_fingerprint(node: dict, upstream_run_ids: dict[str, int]) -> str:
     """节点 + 参数 + 提示词 + 实际使用的上游 run id，任一变化即视为脏节点。"""
     data = node.get("data") or {}
     payload = {
         "type": node.get("type"),
-        "prompt": data.get("prompt") or "",
+        "prompt": effective_prompt(node),
         "params": data.get("params") or {},
         "asset": data.get("assetUrl") or "",
         "upstream": {port: str(run_id) for port, run_id in sorted(upstream_run_ids.items())},

@@ -74,8 +74,8 @@ def _shot(session: Session, shot_pk: int) -> Shot:
 # ---------- 节点同步（进入画布阶段 / 合并分镜后）----------
 
 def _layout(index: int) -> tuple[int, int]:
-    """画布组格位：x 是文本节点槽，图片节点放在其右侧 320px。"""
-    return 80 + (index % 4) * 680, 80 + (index // 4) * 640
+    """画布分组格位：4 列一行，列距 340、行距 640。"""
+    return 80 + (index % 4) * 340, 80 + (index // 4) * 640
 
 
 def sync_canvas(session: Session, story: Story) -> dict[str, int]:
@@ -604,11 +604,12 @@ def clear_failed_video_nodes(session: Session, story: Story) -> int:
 
 # ---------- 原画布（editor / sv_graph）对接 ----------
 #
-# 每个故事一张原画布：进入 CANVAS 阶段自动创建 sv_graph，并把分镜组节点种进去
-# （提示词 + 角色/场景参考图 + 位置）。生成/选版/删版本都在原画布独立窗口完成；
-# pipeline 只做两件事：把新节点补进去、把用户选中的成功版本回流为采用图。
+# 每个故事一张原画布：进入 CANVAS 阶段自动创建 sv_graph，并按分镜组播种图片节点
+# （提示词 + 角色/场景参考图 + 位置，节点与分镜组保持关联，供回流/统计使用）。
+# 画布上不播种文本节点、不预置任何连线；其余内容由用户自由管理。
 
 _EDITOR_916_SIZES = ("144x256", "270x480", "360x640", "480x854", "540x960", "720x1280", "1080x1920")
+_LEGACY_TXT_NODE = re.compile(r"txt-\d+$")
 
 
 def _editor_gid(story: Story) -> int | None:
@@ -644,54 +645,9 @@ def _editor_seed_size() -> str:
     return target if target in _EDITOR_916_SIZES else "360x640"
 
 
-_SHOT_TYPE_ZH = {"SPEAKING": "对白", "REACTION": "反应", "ACTION": "动作"}
-
-
-def _storyboard_text(session: Session, story: Story, node: CanvasNode) -> str:
-    """分镜文本节点内容：按镜头列出类型/台词/画面/表情等。"""
-    members = node_members(session, story, node)
-    char_map = {c.char_id: (c.name or c.char_id) for c in story.characters}
-    lines: list[str] = []
-    for idx, m in enumerate(members, 1):
-        head = f"{idx}. " if len(members) > 1 else ""
-        head += _SHOT_TYPE_ZH.get((m.shot_type or "").upper(), m.shot_type or "镜头")
-        dialogue = (m.dialogue or "").strip()
-        if dialogue:
-            speaker = char_map.get(m.speaker_id or "", "")
-            head += f"｜{speaker}：{dialogue}" if speaker else f"｜{dialogue}"
-        lines.append(head)
-        visual = (m.visual_description or m.action or "").strip()
-        if visual:
-            lines.append(f"画面：{visual}")
-        extras = []
-        if (m.expression or "").strip():
-            extras.append(f"表情：{m.expression.strip()}")
-        if (m.emotion or "").strip():
-            extras.append(f"情绪：{m.emotion.strip()}")
-        if (m.camera_motion or "").strip():
-            extras.append(f"运镜：{m.camera_motion.strip()}")
-        if extras:
-            lines.append("｜".join(extras))
-    return "\n".join(lines)
-
-
 def _editor_seed_title(node: CanvasNode, members: list[Shot]) -> str:
     first = members[0] if members else None
     return node.group_tag or (f"镜头 #{first.sequence}" if first else f"节点 {node.id}")
-
-
-def _editor_text_id(node: CanvasNode) -> str:
-    return f"txt-{node.id}"
-
-
-def _editor_text_edge(node: CanvasNode) -> dict[str, str]:
-    return {
-        "id": f"e-{_editor_text_id(node)}",
-        "source": _editor_text_id(node),
-        "sourcePort": "text",
-        "target": _editor_node_id(node),
-        "targetPort": "in",
-    }
 
 
 def _editor_node_seed(
@@ -720,29 +676,15 @@ def _editor_node_seed(
     }
 
 
-def _editor_text_seed(
-    session: Session, story: Story, node: CanvasNode, pos: dict[str, Any]
-) -> dict[str, Any]:
-    members = node_members(session, story, node)
-    return {
-        "id": _editor_text_id(node),
-        "type": "text",
-        "position": pos,
-        "data": {
-            "title": _editor_seed_title(node, members),
-            "prompt": _storyboard_text(session, story, node),
-            "params": {},
-        },
-    }
-
-
 def ensure_editor_canvas(session: Session, story: Story) -> int | None:
-    """确保故事有一张原画布，并按分镜组补种「文本 + 图片 + 连线」（只补不覆盖，幂等）。"""
+    """确保故事有一张原画布，并按分镜组补种图片节点（只补不覆盖，幂等）。
+
+    图片节点与分镜组保持关联（id=pl-{CanvasNode.id}，供回流/统计）；不播种文本节点、不预置连线。
+    兼容清理：移除旧版自动播种的文本节点（txt-N）与悬空边，并把未被手动移动的宽格位图片节点收拢回紧凑格位。
+    """
     gid = _editor_gid(story)
     row = _editor_graph_row(session, gid) if gid else None
-    if story.stage != "CANVAS":
-        return gid
-    if row is None:
+    if row is None and story.stage == "CANVAS":
         title = ((story.title or "").strip() or f"故事 #{story.id}") + " · 画布"
         gid = int(session.execute(
             text("INSERT INTO sv_graph (title) VALUES (:t) RETURNING id"), {"t": title}
@@ -751,51 +693,46 @@ def ensure_editor_canvas(session: Session, story: Story) -> int | None:
         session.flush()
         row = _editor_graph_row(session, gid)
     if row is None:
+        session.commit()
         return gid
 
     graph = dict(row["graph_json"] or {})
     nodes = list(graph.get("nodes") or [])
     edges = list(graph.get("edges") or [])
+    changed = False
+
+    legacy_ids = {
+        str(n.get("id")) for n in nodes if _LEGACY_TXT_NODE.fullmatch(str(n.get("id") or ""))
+    }
+    if legacy_ids:
+        nodes = [n for n in nodes if str(n.get("id")) not in legacy_ids]
+        edges = [
+            e for e in edges
+            if str(e.get("source")) not in legacy_ids and str(e.get("target")) not in legacy_ids
+        ]
+        changed = True
+
     by_id = {n.get("id"): n for n in nodes}
-    edge_ids = {e.get("id") for e in edges}
     image_nodes = session.execute(
         select(CanvasNode)
         .where(CanvasNode.story_id == story.id, CanvasNode.kind == "IMAGE")
         .order_by(CanvasNode.id)
     ).scalars().all()
-
-    changed = False
     for idx, node in enumerate(image_nodes):
-        # 图片点位 = 文本槽右侧 320；旧布局（340 间距）的未动节点右移让位
-        text_pos = {"x": 80 + (idx % 4) * 680, "y": 80 + (idx // 4) * 640}
-        image_pos = {"x": text_pos["x"] + 320, "y": text_pos["y"]}
+        x, y = _layout(idx)
         gnode = by_id.get(_editor_node_id(node))
         if gnode is None:
-            gnode = _editor_node_seed(session, story, node, image_pos)
+            if story.stage != "CANVAS":
+                continue
+            gnode = _editor_node_seed(session, story, node, {"x": x, "y": y})
             nodes.append(gnode)
             by_id[gnode["id"]] = gnode
             changed = True
-        else:
-            cur = gnode.get("position") or {}
-            old_x = 80 + (idx % 4) * 340
-            if cur.get("x") == old_x and cur.get("y") == text_pos["y"]:
-                gnode["position"] = image_pos
-                cur = image_pos
-                changed = True
-            image_pos = {"x": cur.get("x", image_pos["x"]), "y": cur.get("y", image_pos["y"])}
-        text_id = _editor_text_id(node)
-        if text_id not in by_id:
-            gtext = _editor_text_seed(
-                session, story, node,
-                {"x": image_pos["x"] - 320, "y": image_pos["y"]},
-            )
-            nodes.append(gtext)
-            by_id[text_id] = gtext
-            changed = True
-        edge = _editor_text_edge(node)
-        if edge["id"] not in edge_ids:
-            edges.append(edge)
-            edge_ids.add(edge["id"])
+            continue
+        cur = gnode.get("position") or {}
+        wide_x = 80 + (idx % 4) * 680 + 320
+        if cur.get("x") == wide_x and cur.get("y") == y:
+            gnode["position"] = {"x": x, "y": y}
             changed = True
 
     if changed:

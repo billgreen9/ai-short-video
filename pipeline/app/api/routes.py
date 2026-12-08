@@ -20,9 +20,11 @@ from ..db.base import get_session
 from ..db.models import Asset, CanvasEdge, CanvasNode, Character, Job, Review, Scene, Shot, Story, TalkTask
 from ..domain import (
     asset_service,
+    board_service,
     canvas_service,
     export_service,
     job_service,
+    prompt_service,
     stage_service,
     story_service,
     talk_service,
@@ -39,6 +41,29 @@ _GROUPS = stages.JOB_GROUPS
 
 class RegenerateRequest(BaseModel):
     note: str | None = None
+
+
+class PromptSaveRequest(BaseModel):
+    meta: str | None = None
+    zh: str | None = None
+    en: str | None = None
+    mode: str | None = None
+
+
+class PromptGenRequest(BaseModel):
+    meta: str | None = None
+
+
+class PromptTranslateRequest(BaseModel):
+    meta: str | None = None
+    zh: str
+    mode: str | None = None
+
+
+class PromptDraftRequest(BaseModel):
+    mode: str = "single"
+    meta: str | None = None
+    zh: str | None = None
 
 
 class ReviewRequest(BaseModel):
@@ -70,6 +95,19 @@ class TalkCallbackRequest(BaseModel):
 
 class ShotIdsRequest(BaseModel):
     shot_ids: list[int]
+
+
+class ShotRefsRequest(BaseModel):
+    asset_ids: list[int] | None = None
+    reset: bool = False
+
+
+class MainImageRequest(BaseModel):
+    asset_id: int
+
+
+class AbandonRequest(BaseModel):
+    abandoned: bool = True
 
 
 # ---------- 序列化 ----------
@@ -158,7 +196,7 @@ def _char_dto(session: Session, c: Character) -> dict[str, Any]:
         "personality": c.personality,
         "speaking_style": c.speaking_style,
         "voice": c.voice or {},
-        "portrait_prompt": c.portrait_prompt or {},
+        "portrait_prompt": prompt_service.view_data(session, "character", c),
         "current_asset": _asset_dto(session, _current_asset(session, c.current_asset_id)),
         "versions": _versions_dto(session, c.story_id, "CHARACTER", "character", c.char_id),
     }
@@ -175,14 +213,56 @@ def _scene_dto(session: Session, s: Scene) -> dict[str, Any]:
         "lighting": s.lighting,
         "color": s.color,
         "activity_area": s.activity_area,
-        "background_prompt": s.background_prompt or {},
+        "background_prompt": prompt_service.view_data(session, "scene", s),
         "current_asset": _asset_dto(session, _current_asset(session, s.current_asset_id)),
         "versions": _versions_dto(session, s.story_id, "SCENE", "scene", s.scene_id),
     }
 
 
+def _shot_refs(session: Session, shot: Shot) -> dict[str, Any]:
+    story = session.get(Story, shot.story_id)
+    if story is None:
+        return {}
+    refs: dict[str, Any] = {}
+    scene = next((s for s in story.scenes if s.scene_id == shot.scene_id), None)
+    if scene is not None and scene.current_asset_id:
+        refs["scene"] = _asset_dto(session, session.get(Asset, scene.current_asset_id))
+    char_ids = [c for c in (shot.characters or []) if c] + ([shot.speaker_id] if shot.speaker_id else [])
+    for cid in char_ids:
+        char = next((c for c in story.characters if c.char_id == cid), None)
+        if char is not None and char.current_asset_id:
+            refs["character"] = _asset_dto(session, session.get(Asset, char.current_asset_id))
+            break
+    return refs
+
+
+def _shot_refs_effective(session: Session, story: Story, shot: Shot) -> list[dict[str, Any]]:
+    """当前生效的参考图（人工列表或默认角色+场景），带展示标签与地址。"""
+    out: list[dict[str, Any]] = []
+    for item in board_service.effective_ref_items(session, story, shot):
+        asset = session.get(Asset, item["asset_id"])
+        if asset is None:
+            continue
+        out.append({
+            **item,
+            "url": asset_service.asset_image_url(asset),
+            "media_url": talk_service._abs_media(asset.file_path),
+        })
+    return out
+
+
+def _main_shared(session: Session, story: Story, shot: Shot) -> dict[str, Any] | None:
+    """主图来自其他分镜时给出共享来源（复用同一 asset）。"""
+    asset = _current_asset(session, shot.current_asset_id)
+    if asset is None or asset.ref_type != "shot" or asset.ref_id == shot.shot_id:
+        return None
+    owner = next((x for x in story.shots if x.shot_id == asset.ref_id), None)
+    return {"from_shot_id": asset.ref_id, "from_sequence": owner.sequence if owner else 0}
+
+
 def _shot_dto(session: Session, s: Shot) -> dict[str, Any]:
     task = session.get(TalkTask, s.talk_task_id) if s.talk_task_id else None
+    story = session.get(Story, s.story_id)
     return {
         "id": s.id,
         "shot_id": s.shot_id,
@@ -202,6 +282,14 @@ def _shot_dto(session: Session, s: Shot) -> dict[str, Any]:
         "group_tag": s.group_tag or "",
         "status": s.status,
         "needs_talking": bool((s.dialogue or "").strip()),
+        "abandoned": bool(s.abandoned),
+        "prompt_mode": s.prompt_mode or "single",
+        "image_prompt": prompt_service.view_data(session, "shot", s),
+        "refs_effective": _shot_refs_effective(session, story, s) if story else [],
+        "main_shared": _main_shared(session, story, s) if story else None,
+        "fusion_asset": _asset_dto(session, _current_asset(session, s.current_asset_id)),
+        "fusion_versions": _versions_dto(session, s.story_id, "BOARD", "shot", s.shot_id),
+        "refs": _shot_refs(session, s),
         "audio_url": s.audio_url,
         "audio_duration_sec": s.audio_duration_sec,
         "duration_sec": s.duration_sec,
@@ -231,6 +319,7 @@ def _story_dto(session: Session, story: Story) -> dict[str, Any]:
             "scenes": len(story.scenes),
             "shots": len(story.shots),
             "speaking": len(stage_service.speaking_shots(story)),
+            "abandoned": sum(1 for s in story.shots if s.abandoned),
         },
     }
 
@@ -343,19 +432,13 @@ def unmerge_shots(req: ShotIdsRequest, session: Session = Depends(get_session)) 
 
 
 def _resync_canvas_after_split(session: Session, shot_ids: list[int]) -> None:
-    """合并/拆组后同步画布：节点跟着分镜组走，并补提示词。"""
+    """合并/拆组后刷新运行态；出图由人工在分镜生成页逐个触发，不自动排队。"""
     if not shot_ids:
         return
     shot = session.get(Shot, shot_ids[0])
     if shot is None:
         return
-    story = session.get(Story, shot.story_id)
-    if story is None or story.stage not in ("CANVAS", "MATERIALS", "DONE"):
-        return
-    canvas_service.clear_failed_video_nodes(session, story)
-    canvas_service.sync_canvas(session, story)
-    canvas_service.ensure_editor_canvas(session, story)
-    job_service.enqueue(session, story.id, "NODE_PROMPT", group=stages.GROUP_TEXT)
+    stage_service.refresh(session, shot.story_id)
 
 
 @router.post("/stories/{story_id}/advance")
@@ -509,6 +592,102 @@ def regenerate_scene(
     return _enqueued([job])
 
 
+# ---------- 提示词三层（元提示词 → 中/英 → 图片）----------
+
+_PROMPT_KINDS = {
+    "character": (Character, "角色"),
+    "scene": (Scene, "场景"),
+    "shot": (Shot, "镜头"),
+}
+
+
+def _prompt_obj(session: Session, kind: str, obj_id: int):
+    model, label = _PROMPT_KINDS[kind]
+    obj = session.get(model, obj_id)
+    if obj is None:
+        raise NotFound(f"{label}不存在: {obj_id}")
+    return obj
+
+
+@router.put("/{kind}s/{obj_id}/prompt")
+def save_prompt(
+    kind: str, obj_id: int, req: PromptSaveRequest, session: Session = Depends(get_session)
+) -> dict[str, Any]:
+    if kind not in _PROMPT_KINDS:
+        raise InvalidOutput(f"未知提示词类型: {kind}")
+    obj = _prompt_obj(session, kind, obj_id)
+    if kind == "shot" and req.mode in ("single", "fusion"):
+        obj.prompt_mode = req.mode
+    data = prompt_service.save(session, kind, obj, meta=req.meta, zh=req.zh, en=req.en)
+    session.commit()
+    return data
+
+
+@router.post("/{kind}s/{obj_id}/prompt/generate")
+def generate_prompt(
+    kind: str, obj_id: int, req: PromptGenRequest, session: Session = Depends(get_session)
+) -> dict[str, Any]:
+    """同步调 LLM 重写中/英提示词（云端秒级，直接返回，不入队）。"""
+    if kind not in _PROMPT_KINDS:
+        raise InvalidOutput(f"未知提示词类型: {kind}")
+    obj = _prompt_obj(session, kind, obj_id)
+    data = prompt_service.generate(session, kind, obj, meta=req.meta)
+    session.commit()
+    return data
+
+
+@router.post("/{kind}s/{obj_id}/prompt/translate")
+def translate_prompt(
+    kind: str, obj_id: int, req: PromptTranslateRequest, session: Session = Depends(get_session)
+) -> dict[str, Any]:
+    """把改过的中文提示词翻译成英文，连同元提示词一起保存（同步调 LLM）。"""
+    if kind not in _PROMPT_KINDS:
+        raise InvalidOutput(f"未知提示词类型: {kind}")
+    obj = _prompt_obj(session, kind, obj_id)
+    if kind == "shot" and req.mode in ("single", "fusion"):
+        obj.prompt_mode = req.mode
+    data = prompt_service.translate(session, kind, obj, meta=req.meta, zh=req.zh)
+    session.commit()
+    return data
+
+
+# ---------- 融合图 / 口型（v5.6：不依赖画布）----------
+
+@router.post("/stories/{story_id}/boards/generate")
+def generate_boards(story_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
+    """补齐缺失的镜头融合图（已确认的直接复用）。"""
+    story = stage_service.get_story(session, story_id)
+    job = job_service.enqueue(
+        session, story.id, "BOARD", group=stages.GROUP_IMAGE, manual=True
+    )
+    return _enqueued([job])
+
+
+@router.post("/shots/{shot_id}/regenerate")
+def regenerate_shot_image(
+    shot_id: int, req: RegenerateRequest, session: Session = Depends(get_session)
+) -> dict[str, Any]:
+    """按提示词重出这个镜头的分镜图（英文提示词为空不允许自动生成）。"""
+    shot = session.get(Shot, shot_id)
+    if shot is None:
+        raise NotFound(f"镜头不存在: {shot_id}")
+    if shot.abandoned:
+        raise InvalidOutput("镜头已放弃制作，先恢复制作再生成")
+    if not str((shot.image_prompt or {}).get("en") or "").strip():
+        raise InvalidOutput("这个镜头还没写英文提示词：先点「提示词」编写并保存，再生成图")
+    job = job_service.enqueue(
+        session, shot.story_id, "BOARD_ONE", group=stages.GROUP_IMAGE,
+        ref_type="shot", ref_id=str(shot.id), payload={"note": req.note}, manual=True,
+    )
+    return _enqueued([job])
+
+
+@router.post("/shots/{shot_id}/talk")
+def submit_shot_talk(shot_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
+    """以镜头融合图 + 配音推数字人（同步；重试即重新提交，任务号幂等）。"""
+    return board_service.submit_shot_talk(session, shot_id)
+
+
 @router.post("/shots/{shot_id}/audio/regenerate")
 def regenerate_shot_audio(shot_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
     shot = session.get(Shot, shot_id)
@@ -521,11 +700,89 @@ def regenerate_shot_audio(shot_id: int, session: Session = Depends(get_session))
     return _enqueued([job])
 
 
+# ---------- 分镜生成：参考图 / 主图 / 放弃制作 / 提示词草稿 ----------
+
+def _enrich_asset(session: Session, asset_id: int) -> dict[str, Any] | None:
+    asset = session.get(Asset, asset_id)
+    if asset is None:
+        return None
+    return {"url": asset_service.asset_image_url(asset), "media_url": talk_service._abs_media(asset.file_path)}
+
+
+@router.get("/shots/{shot_id}/ref-candidates")
+def shot_ref_candidates(shot_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
+    """参考图弹窗候选：角色图 / 场景图 / 其他分镜图（宫格 + 角标）。"""
+    data = board_service.ref_candidates(session, shot_id)
+    for group in ("characters", "scenes", "shots"):
+        for cell in data[group]:
+            cell.update(_enrich_asset(session, cell["asset_id"]) or {})
+    return data
+
+
+@router.put("/shots/{shot_id}/refs")
+def save_shot_refs(shot_id: int, req: ShotRefsRequest, session: Session = Depends(get_session)) -> dict[str, Any]:
+    """保存镜头参考图；reset=true 或空列表恢复默认（角色图 + 场景图）。"""
+    if req.reset or req.asset_ids is None:
+        board_service.reset_shot_refs(session, shot_id)
+    else:
+        board_service.save_shot_refs(session, shot_id, req.asset_ids)
+    return _shot_dto(session, session.get(Shot, shot_id))
+
+
+@router.get("/shots/{shot_id}/main-candidates")
+def shot_main_candidates(shot_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
+    """主图弹窗候选：本镜头全部版本 + 其他分镜主图（可共享）。"""
+    data = board_service.main_candidates(session, shot_id)
+    for cell in data["own"]:
+        cell.update(_enrich_asset(session, cell["asset_id"]) or {})
+    for cell in data["others"]:
+        cell.update(_enrich_asset(session, cell["asset_id"]) or {})
+    return data
+
+
+@router.post("/shots/{shot_id}/main")
+def set_shot_main(shot_id: int, req: MainImageRequest, session: Session = Depends(get_session)) -> dict[str, Any]:
+    board_service.set_main_image(session, shot_id, req.asset_id)
+    return _shot_dto(session, session.get(Shot, shot_id))
+
+
+@router.post("/shots/{shot_id}/abandon")
+def abandon_shot(shot_id: int, req: AbandonRequest, session: Session = Depends(get_session)) -> dict[str, Any]:
+    board_service.set_abandoned(session, shot_id, req.abandoned)
+    stage_service.refresh(session, session.get(Shot, shot_id).story_id)
+    return _shot_dto(session, session.get(Shot, shot_id))
+
+
+@router.post("/shots/{shot_id}/prompt/draft")
+def draft_shot_prompt(
+    shot_id: int, req: PromptDraftRequest, session: Session = Depends(get_session)
+) -> dict[str, Any]:
+    """AI 提示词草稿：只回填输入框，不落库、不自动生成图（同步调 LLM）。"""
+    shot = session.get(Shot, shot_id)
+    if shot is None:
+        raise NotFound(f"镜头不存在: {shot_id}")
+    story = session.get(Story, shot.story_id)
+    refs = [it["label"] for it in board_service.effective_ref_items(session, story, shot)] if story else []
+    return prompt_service.draft(
+        session, "shot", shot,
+        mode="fusion" if req.mode == "fusion" else "single",
+        meta=req.meta, zh=req.zh, refs=refs,
+    )
+
+
 @router.post("/stories/{story_id}/render")
 def render_story(story_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
-    """整阶段出片入队（MATERIALS 阶段闸门通过后触发）。"""
+    """逐镜头合成成片入队（分镜生成页顶栏「合成导出」的合成半步）。"""
     story = stage_service.get_story(session, story_id)
     job = job_service.enqueue(session, story.id, "CLIP", group=stages.GROUP_VIDEO, manual=True)
+    return _enqueued([job])
+
+
+@router.post("/stories/{story_id}/compose")
+def compose_story(story_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
+    """合成导出：先补静默/跳过镜头的成片，再打包素材包（video 组串行，单任务完成两步）。"""
+    story = stage_service.get_story(session, story_id)
+    job = job_service.enqueue(session, story.id, "EXPORT", group=stages.GROUP_VIDEO, manual=True)
     return _enqueued([job])
 
 
@@ -849,9 +1106,9 @@ def export_story(story_id: int, session: Session = Depends(get_session)) -> dict
 
 @router.get("/stories/{story_id}/materials")
 def story_materials(story_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
-    """素材浏览：按镜头顺序列出成片、时长、台词与导出包位置。"""
+    """素材浏览：按镜头顺序列出成片、时长、台词与导出包位置（已放弃镜头不计入）。"""
     story = stage_service.get_story(session, story_id)
-    shots = sorted(story.shots, key=lambda x: x.sequence)
+    shots = [s for s in sorted(story.shots, key=lambda x: x.sequence) if not s.abandoned]
     items = []
     for idx, shot in enumerate(shots, start=1):
         clip = _latest_asset(session, story.id, "CLIP", shot.shot_id)
@@ -883,21 +1140,37 @@ def story_materials(story_id: int, session: Session = Depends(get_session)) -> d
 # ---------- 音色管理 ----------
 
 @router.get("/voices")
-def list_voices() -> dict[str, Any]:
-    """列出可用音色：火山内置 + 自定义克隆。"""
+def list_voices(
+    keyword: str | None = None,
+    gender: str | None = None,
+    language: str | None = None,
+    age_group: str | None = None,
+    model: str | None = None,
+) -> dict[str, Any]:
+    """列出可用音色：火山内置（多条件检索透传 video-cutter）+ 自定义克隆。"""
     import requests
     from ..adapters.tts import TtsAdapter
     adapter = TtsAdapter()
     if not adapter.health():
-        return {"volcano": [], "custom": [], "error": "TTS 代理不可达"}
+        return {"volcano": [], "custom": [], "total": 0, "error": "TTS 代理不可达"}
 
+    params = {
+        k: v.strip()
+        for k, v in (
+            ("keyword", keyword), ("gender", gender), ("language", language),
+            ("age_group", age_group), ("model", model),
+        )
+        if v and v.strip() and v.strip() != "全部"
+    }
     volcano: list[dict] = []
     custom: list[dict] = []
+    total = 0
     try:
-        resp = requests.get(f"{adapter.base_url}/api/sound/volc/voices", timeout=10)
+        resp = requests.get(f"{adapter.base_url}/api/sound/volc/voices", params=params, timeout=10)
         if resp.status_code < 300:
             data = resp.json().get("data", {})
             volcano = data.get("voices", [])
+            total = int(data.get("total") or len(volcano))
     except Exception as exc:
         log.warning("获取火山音色列表失败: %s", exc)
 
@@ -909,7 +1182,7 @@ def list_voices() -> dict[str, Any]:
     except Exception as exc:
         log.warning("获取自定义音色列表失败: %s", exc)
 
-    return {"volcano": volcano, "custom": custom}
+    return {"volcano": volcano, "custom": custom, "total": total}
 
 
 class VoicePreviewRequest(BaseModel):

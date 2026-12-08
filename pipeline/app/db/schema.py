@@ -28,7 +28,6 @@ STATEMENTS: tuple[str, ...] = (
     "ALTER TABLE pl_shot DROP COLUMN IF EXISTS setup",
     "ALTER TABLE pl_shot ADD COLUMN IF NOT EXISTS group_tag VARCHAR(32) NOT NULL DEFAULT ''",
     # v5.4：画布改造（融合图/胸像下线，裁剪下沉数字人）
-    "UPDATE pl_story SET stage = 'CANVAS' WHERE stage IN ('COMPOSITION', 'TALKING')",
     "ALTER TABLE pl_talk_task ADD COLUMN IF NOT EXISTS image_asset_id BIGINT",
     "ALTER TABLE pl_talk_task ADD COLUMN IF NOT EXISTS image_path TEXT",
     "ALTER TABLE pl_talk_task ADD COLUMN IF NOT EXISTS image_url TEXT",
@@ -40,6 +39,16 @@ STATEMENTS: tuple[str, ...] = (
     "ALTER TABLE pl_talk_task ALTER COLUMN mouth_box SET DEFAULT '{}'::jsonb",
     # v5.5：提示词双语（prompt=英文生成用，prompt_zh=中文编辑源）
     "ALTER TABLE pl_canvas_node ADD COLUMN IF NOT EXISTS prompt_zh TEXT",
+    # v5.6：去掉原画布，阶段拆为 角色图→场景图→融合图与口型；旧阶段就地映射
+    "UPDATE pl_story SET stage = 'BOARDS' WHERE stage IN ('CANVAS', 'COMPOSITION', 'TALKING')",
+    "UPDATE pl_story SET stage = 'ROLES' WHERE stage = 'ASSETS'",
+    # 镜头融合图提示词三层：{meta, zh, en}
+    "ALTER TABLE pl_shot ADD COLUMN IF NOT EXISTS image_prompt JSONB NOT NULL DEFAULT '{}'::jsonb",
+    # v5.7 分镜生成改版：放弃制作 / 参考图显式列表 / 提示词模式；MATERIALS 阶段并入 BOARDS
+    "ALTER TABLE pl_shot ADD COLUMN IF NOT EXISTS abandoned BOOLEAN NOT NULL DEFAULT FALSE",
+    "ALTER TABLE pl_shot ADD COLUMN IF NOT EXISTS reference_refs JSONB NOT NULL DEFAULT '{}'::jsonb",
+    "ALTER TABLE pl_shot ADD COLUMN IF NOT EXISTS prompt_mode VARCHAR(16) NOT NULL DEFAULT 'single'",
+    "UPDATE pl_story SET stage = 'BOARDS' WHERE stage = 'MATERIALS'",
 )
 
 

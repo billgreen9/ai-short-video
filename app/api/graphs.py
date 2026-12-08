@@ -4,7 +4,7 @@ from psycopg.types.json import Jsonb
 
 from .. import db
 from ..errors import ApiError
-from ..services.graph import validate_graph
+from ..services.graph import needs_english_prompt, validate_graph
 from ..services.providers import ProviderError, text_ark
 from ..services.providers.text_ark import has_chinese
 from .schemas import CreateGraphRequest, PatchGraphRequest, SaveGraphRequest
@@ -22,12 +22,20 @@ DEFAULT_GRAPH = {
 _MEDIA_NODE_TYPES = {"image_gen", "video_gen"}
 
 
-def _sync_bilingual_prompts(stored_graph: dict, graph: dict) -> dict[str, dict]:
-    """保存时维护节点双语提示词。
+def _translate_or_none(text: str) -> str | None:
+    """翻译失败返回 None：调用方保留原文，且不标记已同步，下次保存自动重试。"""
+    try:
+        return text_ark.translate_to_english(text)
+    except ProviderError:
+        return None
 
-    - promptZh 变了（与 promptZhSynced 不一致）→ 翻译为英文写回 prompt；
-    - 只有一段中文 prompt → 移入 promptZh 并翻译出英文；
-    - 英文提示词首次入库或刚改过 → 补一份中文译文（失败留给下次变更）。
+
+def _sync_bilingual_prompts(stored_graph: dict, graph: dict) -> dict[str, dict]:
+    """保存时维护节点提示词。
+
+    - flux 引擎出图只认英文：中文编辑稿变更 → 翻译回英文（纯英文原样采用，不调模型）；
+    - 其余支持中文的模型可只保留中文：中文编辑稿变更时清掉旧英文层（运行侧直接用中文），不再强制翻译。
+    只有编辑稿相对 promptZhSynced 实际变更时才翻译，未修改不产生调用。
     返回服务端改写过的节点字段，供编辑器同步本地状态。
     """
     stored = {
@@ -42,21 +50,36 @@ def _sync_bilingual_prompts(stored_graph: dict, graph: dict) -> dict[str, dict]:
         data = item.get("data")
         if not isinstance(data, dict):
             continue
+        needs_en = needs_english_prompt(str(item.get("type")), data)
         en = str(data.get("prompt") or "").strip()
         zh = str(data.get("promptZh") or "").strip()
         synced = str(data.get("promptZhSynced") or "").strip()
         old = stored.get(item.get("id")) or {}
         old_en = str(old.get("prompt") or "").strip()
         patch: dict[str, str] = {}
-        if zh and has_chinese(zh):
-            if zh != synced or not en:
-                patch["prompt"] = text_ark.translate_with_fallback(zh)
+        if zh:
+            if needs_en:
+                if zh != synced or not en:
+                    translated = _translate_or_none(zh)
+                    patch["prompt"] = translated or zh
+                    if translated:
+                        patch["promptZhSynced"] = zh
+            elif zh != synced:
+                # 中文模型不生成英文：清掉旧英文层，避免切到 EN 视图看到过期内容
+                patch["prompt"] = ""
                 patch["promptZhSynced"] = zh
         elif en and has_chinese(en):
+            # 用户把中文写进了英文层：挪进中文编辑稿
             patch["promptZh"] = en
-            patch["prompt"] = text_ark.translate_with_fallback(en)
-            patch["promptZhSynced"] = en
-        elif en and (item.get("id") not in stored or en != old_en):
+            if needs_en:
+                translated = _translate_or_none(en)
+                patch["prompt"] = translated or en
+                if translated:
+                    patch["promptZhSynced"] = en
+            else:
+                patch["prompt"] = ""
+                patch["promptZhSynced"] = en
+        elif en and needs_en and (item.get("id") not in stored or en != old_en):
             try:
                 zh_text = text_ark.translate_to_chinese(en)
             except ProviderError:

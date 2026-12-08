@@ -7,7 +7,7 @@ from psycopg.types.json import Jsonb
 from .. import db, config
 from ..errors import ApiError
 from . import storage
-from .graph import build_fingerprint, topo_order, validate_graph
+from .graph import build_fingerprint, effective_prompt, topo_order, validate_graph
 from .node_specs import GENERATIVE_TYPES
 
 VALUE_NODE_TYPES = {"text", "image_asset", "video_asset"}
@@ -281,7 +281,7 @@ def _insert_run(
             Jsonb(depends_on),
             Jsonb(inputs),
             Jsonb(data.get("params") or {}),
-            data.get("prompt") or "",
+            effective_prompt(node),
         ),
     )
 

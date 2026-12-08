@@ -10,7 +10,7 @@ import logging
 from pathlib import Path
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .common.errors import PipelineError
@@ -52,6 +52,12 @@ async def _pipeline_error(_: Request, exc: PipelineError) -> JSONResponse:
         status_code=exc.http_status,
         content={"code": exc.code, "message": exc.message, "detail": exc.detail},
     )
+
+
+@app.get("/")
+def home() -> FileResponse:
+    """站点首页（功能主页）。/studio/ 才是故事工作台，两者互不跳转。"""
+    return FileResponse(_studio_dir / "index.html", headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/health")

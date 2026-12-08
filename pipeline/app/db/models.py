@@ -127,8 +127,18 @@ class Shot(Base):
     audio_duration_sec: Mapped[float | None] = mapped_column(nullable=True)
     duration_sec: Mapped[float | None] = mapped_column(nullable=True)
     camera_motion: Mapped[str] = mapped_column(Text, default="")
-    # 合并分镜组：同组镜头共用一张画布图片（多句台词反复开口）；空串=未合并，每镜各自出图
+    # 合并分镜组：同组镜头共用一张融合图（多句台词反复开口）；空串=未合并，每镜各自出图
     group_tag: Mapped[str] = mapped_column(String(32), default="")
+    # 分镜生成（v5.7）：放弃制作 / 参考图显式列表 / 提示词模式；主图复用 current_asset_id
+    # abandoned 镜头不参与配音、说话视频与成片
+    abandoned: Mapped[bool] = mapped_column(default=False)
+    # {"customized": bool, "items": [{"asset_id", "kind": character|scene|shot, "label"}]}
+    # 未自定义时动态默认 = 角色定妆图 + 场景空镜图（取当前采用版本）
+    reference_refs: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+    # 提示词弹窗最近保存的模式：single=单图 / fusion=多图融合
+    prompt_mode: Mapped[str] = mapped_column(String(16), default="single")
+    # 融合图提示词三层：{meta(元提示词), zh(中文), en(实际生图)}，人工可逐层改
+    image_prompt: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
     need_multi_image: Mapped[bool] = mapped_column(default=False)
     needs_lipsync: Mapped[bool] = mapped_column(default=False)
     # 历史遗留列（v5.4 起裁剪下沉数字人，不再读写，保留只为兼容旧数据）

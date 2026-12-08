@@ -9,6 +9,8 @@ export type ViewProps = {
   reload: () => void;
   /** 仅录入页用：新建成功后切到新故事 */
   created?: (id: number) => void;
+  /** 当前正在查看的阶段（回看旧阶段时视图按它渲染） */
+  viewing?: string;
 };
 
 /* ---------- 轻量提示：模块级事件，避免到处传 context ---------- */
@@ -74,6 +76,66 @@ export function Prompt({ label = '提示词', text }: { label?: string; text?: s
         onClick={() => navigator.clipboard?.writeText(text).then(() => notify('提示词已复制'))}
       >📋 复制</button>
     </details>
+  );
+}
+
+/* ---------- 提示词三层编辑：元提示词 → 中/英 → 图片 ---------- */
+export function PromptEditor({
+  data, busy, onSave, onGenerate, onTranslate,
+}: {
+  data: { meta?: string; zh?: string; en?: string };
+  busy?: boolean;
+  onSave: (patch: { meta: string; zh: string; en: string }) => void;
+  onGenerate: (meta: string) => void;
+  onTranslate: (payload: { meta: string; zh: string }) => void;
+}) {
+  const meta0 = data.meta || '';
+  const zh0 = data.zh || '';
+  const en0 = data.en || '';
+  const [meta, setMeta] = useState(meta0);
+  const [zh, setZh] = useState(zh0);
+  const [en, setEn] = useState(en0);
+  useEffect(() => { setMeta(meta0); setZh(zh0); setEn(en0); }, [meta0, zh0, en0]);
+  const dirty = meta !== meta0 || zh !== zh0 || en !== en0;
+  const ta = (value: string, set: (v: string) => void, rows: number, placeholder: string) => (
+    <textarea
+      value={value}
+      rows={rows}
+      placeholder={placeholder}
+      spellCheck={false}
+      onChange={(e) => set(e.target.value)}
+      style={{ width: '100%', resize: 'vertical', fontFamily: 'inherit', fontSize: 12, lineHeight: 1.6 }}
+    />
+  );
+  return (
+    <div className="promptedit">
+      <div className="pe-label" title="写提示词的提示词：点「重新生成提示词」时作为用户的补充要求传给 LLM">元提示词</div>
+      {ta(meta, setMeta, 2, '描述你想要的画面重点，例如：背景更简洁 / 人物再靠近镜头一点')}
+      <div className="pe-label" title="LLM 写出的中文提示词，供人工审阅；可直接改">中文提示词</div>
+      {ta(zh, setZh, 3, '中文审阅版（重新生成或手写）')}
+      <div className="pe-label" title="真正喂给 flux 生图的英文提示词；可直接改">英文提示词（实际生图）</div>
+      {ta(en, setEn, 4, 'English prompt used by flux')}
+      <div className="row" style={{ gap: 6 }}>
+        <button
+          className="ghost sm"
+          disabled={busy}
+          title="按元提示词让 LLM 重写中英两栏（会覆盖当前两栏内容）"
+          onClick={() => onGenerate(meta)}
+        >{busy ? '⏳ 生成中…' : '🪄 重新生成提示词'}</button>
+        <button
+          className="sm"
+          disabled={busy || !dirty}
+          title={dirty ? '保存三层提示词（只写入改动字段，不翻译）；改完英文提示词后点「重出」生成新图' : '没有改动'}
+          onClick={() => onSave({ meta, zh, en })}
+        >💾 保存提示词</button>
+        <button
+          className="sm"
+          disabled={busy || !zh.trim()}
+          title={zh.trim() ? '把中文提示词翻译成英文，保存中英两栏（元提示词一起保存）' : '中文提示词为空，无法翻译'}
+          onClick={() => onTranslate({ meta, zh })}
+        >🌐 保存并翻译</button>
+      </div>
+    </div>
   );
 }
 

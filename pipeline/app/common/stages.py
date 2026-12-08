@@ -8,17 +8,19 @@ from __future__ import annotations
 STAGE_ORDER: list[str] = [
     "DRAFT",         # 已录入原文，尚未拆分
     "SCRIPT",        # 分镜/角色/场景表待确认
-    "ASSETS",        # 角色图 + 场景图待确认
-    "CANVAS",        # 画布：分镜组图片 + 开口说话视频逐个生成/采用
-    "MATERIALS",     # 每镜头成片就绪，供剪映手动剪辑
-    "DONE",          # 已导出素材包
+    "ROLES",         # 角色定妆图待确认
+    "SCENES",        # 场景空镜图待确认
+    "BOARDS",        # 分镜生成：主图 / 提示词 / 配音 / 说话视频（原融合图+素材交付合并）
+    "DONE",          # 已确认完成（素材包在分镜生成页顶栏随时合成导出）
 ]
 
 STAGE_LABELS: dict[str, str] = {
     "DRAFT": "录入原文",
     "SCRIPT": "分镜确认",
-    "ASSETS": "角色/场景图",
-    "CANVAS": "画布",
+    "ROLES": "角色图",
+    "SCENES": "场景图",
+    "BOARDS": "分镜生成",
+    # MATERIALS 已并入 BOARDS，仅留给旧数据/旧深链显示
     "MATERIALS": "素材交付",
     "DONE": "已完成",
 }
@@ -45,6 +47,8 @@ JOB_GROUPS = (GROUP_TEXT, GROUP_IMAGE, GROUP_AUDIO, GROUP_VIDEO)
 JOB_KINDS = (
     "EXPAND", "SPLIT", "CHARACTER", "SCENE", "CHARACTER_ONE", "SCENE_ONE",
     "AUDIO", "AUDIO_ONE",
+    "BOARD", "BOARD_ONE",
+    # 画布阶段已下线，NODE_* 仅保留给历史任务
     "NODE_PROMPT", "NODE_PROMPT_ONE", "NODE_IMAGE", "TALK",
     "CLIP", "EXPORT",
 )

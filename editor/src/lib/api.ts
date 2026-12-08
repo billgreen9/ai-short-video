@@ -118,3 +118,23 @@ export const uploadAsset = async (file: File): Promise<UploadResult> => {
   form.append('file', file);
   return request<UploadResult>('/api/assets/upload', { method: 'POST', body: form });
 };
+
+export interface AiChatNode {
+  id: string;
+  kind: string;
+  name: string;
+  prompt: string;
+}
+
+export interface AiChatResult {
+  reply: string;
+  prompt: string;
+  refs: string[];
+}
+
+export const canvasChat = (body: {
+  message: string;
+  history: { role: string; content: string }[];
+  nodes: AiChatNode[];
+  target: AiChatNode | null;
+}) => request<AiChatResult>('/api/ai/chat', jsonInit('POST', body));

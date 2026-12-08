@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
-import { api, srcOf, type Asset, type Character, type Scene } from '../api';
-import { Chip, Media, Prompt, Regen, ReviewBar, Versions, cn, statusKind } from '../ui';
+import { api, type Asset, type Character, type PromptKind, type Scene } from '../api';
+import { Chip, Media, Prompt, PromptEditor, Regen, ReviewBar, Versions, cn, statusKind } from '../ui';
 import type { ViewProps } from '../ui';
 import VoicePicker from '../components/VoicePicker';
 
@@ -19,9 +19,13 @@ function AiReview({ asset }: { asset: Asset | null }) {
   );
 }
 
-export default function Assets({ data, skeleton, run, reload }: ViewProps) {
+/** 角色图 / 场景图两步共用一个视图，按当前阶段只显示对应的那一类。 */
+export default function Assets({ data, skeleton, run, reload, viewing }: ViewProps) {
   const [busyId, setBusyId] = useState<string | null>(null);
   const active = (t: string) => data.jobs.some((j) => j.kind === t && (j.status === 'RUNNING' || j.status === 'QUEUED'));
+  const stage = viewing && ['ROLES', 'SCENES'].includes(viewing) ? viewing : data.story.stage;
+  const showRoles = stage !== 'SCENES';
+  const showScenes = stage !== 'ROLES';
 
   async function review(a: Asset, passed: boolean, note: string) {
     setBusyId(`r${a.id}`);
@@ -41,15 +45,29 @@ export default function Assets({ data, skeleton, run, reload }: ViewProps) {
     if (await run(() => api.regenScene(s.id, note || undefined), `${s.scene_id} 重出图已排队（插队）`)) reload();
     setBusyId(null);
   }
+  async function genPrompt(kind: PromptKind, id: number, meta: string) {
+    setBusyId(`p${kind}${id}`);
+    const r = await run(() => api.genPrompt(kind, id, meta), '提示词已重新生成，确认后点「重出」生成新图');
+    setBusyId(null);
+    if (r) reload();
+  }
+  async function translatePrompt(kind: PromptKind, id: number, payload: { meta?: string; zh: string }) {
+    setBusyId(`p${kind}${id}`);
+    const r = await run(() => api.translatePrompt(kind, id, payload), '中文已翻译成英文并保存，确认后点「重出」生成新图');
+    setBusyId(null);
+    if (r) reload();
+  }
 
   const card = (
     key: string,
+    kind: PromptKind,
+    id: number,
     title: string,
     sub: string,
     status: string,
     asset: Asset | null,
     versions: Asset[],
-    promptText: string,
+    promptData: { meta?: string; zh?: string; en?: string },
     regen: (note: string) => void,
     extra?: ReactNode,
     regenHint?: string,
@@ -69,15 +87,26 @@ export default function Assets({ data, skeleton, run, reload }: ViewProps) {
             <b>模型</b><span className="mono small">{asset.model_name || '—'}{asset.model_params?.size ? ` · ${String(asset.model_params.size)}` : ''}</span>
           </div>
           <AiReview asset={asset} />
-          <Prompt label={`第 ${asset.version} 版提示词`} text={promptText || asset.prompt || ''} />
+          <Prompt label={`第 ${asset.version} 版实际提示词`} text={asset.prompt || ''} />
           {asset.repair_prompt && <Prompt label="修复提示词" text={asset.repair_prompt} />}
         </>
       )}
+      <PromptEditor
+        data={promptData}
+        busy={busyId === `p${kind}${id}`}
+        onGenerate={(meta) => genPrompt(kind, id, meta)}
+        onTranslate={(payload) => translatePrompt(kind, id, payload)}
+        onSave={(patch) => {
+          setBusyId(`p${kind}${id}`);
+          run(() => api.savePrompt(kind, id, patch), '提示词已保存，点「重出」按新提示词生成')
+            .then(() => { setBusyId(null); reload(); });
+        }}
+      />
       {extra}
       <ReviewBar asset={asset} busy={busyId === `r${asset?.id}`} onReview={(p, n) => review(asset!, p, n)} />
       <Regen
-        placeholder={regenHint || '重出要求（留空按原提示词重来）'}
-        busy={busyId === key || active('CHARACTER') || active('SCENE')}
+        placeholder={regenHint || '重出要求（留空按当前提示词重来）'}
+        busy={busyId === key || active(kind === 'character' ? 'CHARACTER' : 'SCENE')}
         onGo={regen}
       />
     </div>
@@ -93,69 +122,77 @@ export default function Assets({ data, skeleton, run, reload }: ViewProps) {
           {!active('CHARACTER') && !active('SCENE') && <Chip kind="ok">图片组空闲</Chip>}
         </h2>
         <div className="hint">
-          本机同一时刻只出一张图（{skeleton.sizes.character || '—'} 角色 / {skeleton.sizes.scene || '—'} 场景），多张会按队列顺序串行，别连续猛点重出。
-          每张图都必须人工点「通过」才算这一步确认完成，退回时写的备注会进下一次提示词。
+          本机同一时刻只出一张图（{skeleton.sizes.character || '—'} 角色 / {skeleton.sizes.scene || '—'} 场景），多张会按队列串行。
+          每一步都要人工点「通过」：先确认提示词（可改元提示词重新生成、也可直接改中英文），再点「重出」按新提示词生成；
+          退回时写的备注会进下一次提示词。
         </div>
       </div>
 
-      <div className="panel">
-        <h2>角色定妆图（{data.characters.length}）</h2>
-        {data.characters.length === 0 && <div className="dim">回 ② 等拆分镜完成。</div>}
-        <div className="cards">
-          {data.characters.map((c) =>
-            card(
-              `c${c.id}`,
-              c.name || c.char_id,
-              c.char_id,
-              c.status,
-              c.current_asset,
-              c.versions,
-              c.current_asset?.prompt || '',
-              (note) => regenChar(c, note),
-              <div className="kv">
-                <b>特征</b><span>{[c.age, c.face, c.hairstyle, c.outfit, c.body].filter(Boolean).join(' / ') || '—'}</span>
-                <b>性格</b><span>{c.personality || '—'}</span>
-                <VoicePicker
-                  character={c}
-                  onVoiceChange={async (newVoice) => {
-                    setBusyId(`c${c.id}`);
-                    if (await run(() => api.editCharacter(c.id, { voice: newVoice }), '配音已更新')) reload();
-                    setBusyId(null);
-                  }}
-                />
-              </div>,
-              '例如：脸再圆一点 / 围裙换成红色 / 半身构图留出胸部',
-            ))}
+      {showRoles && (
+        <div className="panel">
+          <h2>角色定妆图（{data.characters.length}）</h2>
+          {data.characters.length === 0 && <div className="dim">回 ② 等拆分镜完成。</div>}
+          <div className="cards">
+            {data.characters.map((c) =>
+              card(
+                `c${c.id}`,
+                'character',
+                c.id,
+                c.name || c.char_id,
+                c.char_id,
+                c.status,
+                c.current_asset,
+                c.versions,
+                c.portrait_prompt || {},
+                (note) => regenChar(c, note),
+                <div className="kv">
+                  <b>特征</b><span>{[c.age, c.face, c.hairstyle, c.outfit, c.body].filter(Boolean).join(' / ') || '—'}</span>
+                  <b>性格</b><span>{c.personality || '—'}</span>
+                  <VoicePicker
+                    character={c}
+                    onVoiceChange={async (newVoice) => {
+                      setBusyId(`c${c.id}`);
+                      if (await run(() => api.editCharacter(c.id, { voice: newVoice }), '配音已更新')) reload();
+                      setBusyId(null);
+                    }}
+                  />
+                </div>,
+                '例如：脸再圆一点 / 围裙换成红色 / 半身构图留出胸部',
+              ))}
+          </div>
         </div>
-      </div>
+      )}
 
-      <div className="panel">
-        <h2>场景背景图（{data.scenes.length}）</h2>
-        {data.scenes.length === 0 && <div className="dim">还没有场景图。</div>}
-        <div className="cards">
-          {data.scenes.map((s) =>
-            card(
-              `s${s.id}`,
-              s.name || s.scene_id,
-              s.scene_id,
-              s.status,
-              s.current_asset,
-              s.versions,
-              s.current_asset?.prompt || '',
-              (note) => regenScene(s, note),
-              <div className="kv">
-                <b>结构</b><span>{s.structure || '—'}</span>
-                <b>光线</b><span>{s.lighting || '—'}</span>
-                <b>色调</b><span>{s.color || '—'}</span>
-              </div>,
-              '例如：视角再低一点 / 去掉右侧路人 / 正午硬光改傍晚暖光',
-            ))}
+      {showScenes && (
+        <div className="panel">
+          <h2>场景空镜图（{data.scenes.length}）</h2>
+          {data.scenes.length === 0 && <div className="dim">还没有场景图。</div>}
+          <div className="cards">
+            {data.scenes.map((s) =>
+              card(
+                `s${s.id}`,
+                'scene',
+                s.id,
+                s.name || s.scene_id,
+                s.scene_id,
+                s.status,
+                s.current_asset,
+                s.versions,
+                s.background_prompt || {},
+                (note) => regenScene(s, note),
+                <div className="kv">
+                  <b>结构</b><span>{s.structure || '—'}</span>
+                  <b>光线</b><span>{s.lighting || '—'}</span>
+                  <b>色调</b><span>{s.color || '—'}</span>
+                </div>,
+                '例如：视角再低一点 / 去掉右侧路人 / 正午硬光改傍晚暖光',
+              ))}
+          </div>
+          <div className="hint" style={{ marginTop: 10 }}>
+            场景图必须是无人物空镜，只作背景基准；下一步的融合图才会把角色放进这个场景。同一场景的所有镜头共用这一张底色。
+          </div>
         </div>
-        <div className="hint" style={{ marginTop: 10 }}>
-          场景图只作背景基准；④ 的融合图会把角色放进场景，同一场景的不同镜头共用同一张背景，保证画面接得上。
-          当前版本地址：<span className="mono small">{srcOf(data.scenes[0]?.current_asset || null).slice(0, 60) || '—'}</span>
-        </div>
-      </div>
+      )}
     </>
   );
 }

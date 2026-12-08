@@ -1,0 +1,635 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>分镜生成 · 交互设计稿</title>
+<style>
+:root{
+  --bg:#0a0f16;--panel:#101a26;--panel2:#0c141d;--line:#1f2d3d;--line2:#2a3b4f;
+  --text:#e8eef5;--dim:#8b9bb0;--muted:#5f7186;
+  --accent:#2f7df6;--ok:#22c55e;--warn:#f59e0b;--err:#ef4444;--cyan:#22b8cf;--violet:#8b5cf6;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--text);font:14px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI",sans-serif;min-width:1480px}
+button{font:inherit;color:inherit;background:#1a2734;border:1px solid var(--line2);border-radius:7px;padding:4px 10px;cursor:pointer;white-space:nowrap}
+button:hover{border-color:#3b5570;background:#223346}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+button.primary:hover{background:#4189f8}
+button.ghost{background:transparent;border-color:transparent;color:var(--dim)}
+button.ghost:hover{color:var(--text);background:#182433}
+button.sm{padding:2px 8px;font-size:12px;border-radius:6px}
+button:disabled{opacity:.45;cursor:not-allowed}
+input,select,textarea{font:inherit;color:var(--text);background:var(--panel2);border:1px solid var(--line2);border-radius:7px;padding:5px 9px;outline:none}
+input:focus,textarea:focus,select:focus{border-color:var(--accent)}
+textarea{resize:vertical}
+
+/* mock 提示条 */
+.demo-note{position:sticky;top:0;z-index:60;display:flex;gap:10px;align-items:center;padding:6px 16px;background:#3d2f07;color:#fde68a;font-size:12px;border-bottom:1px solid #5c4708}
+.demo-note b{color:#ffd75e}
+
+/* 顶栏 */
+header.top{position:sticky;top:28px;z-index:50;display:flex;align-items:center;gap:12px;padding:10px 18px;background:rgba(10,15,22,.92);backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
+header.top h1{font-size:17px;margin:0;font-weight:700}
+.spacer{flex:1}
+.chip{display:inline-flex;align-items:center;gap:4px;padding:1px 8px;border-radius:999px;font-size:12px;border:1px solid var(--line2);color:var(--dim);background:#141f2b;white-space:nowrap}
+.chip.ok{border-color:#1e5b37;color:#4ade80;background:#0d2417}
+.chip.run{border-color:#1e3f66;color:#7ab8ff;background:#0e1c2e}
+.chip.warn{border-color:#5c4708;color:#fbbf24;background:#2a2006}
+.chip.err{border-color:#5c1a1a;color:#f87171;background:#2a0d0d}
+.chip.violet{border-color:#4c2f8f;color:#c4b5fd;background:#1d1433}
+.chip.mono{font-family:ui-monospace,Menlo,monospace}
+.dim{color:var(--dim)}
+.small{font-size:12px}
+
+/* 阶段条 */
+.stagebar{display:flex;align-items:stretch;gap:8px;padding:12px 18px 4px;max-width:2000px}
+.step{flex:1;display:flex;align-items:center;gap:8px;padding:9px 12px;border:1px solid var(--line);border-radius:10px;background:var(--panel2);color:var(--dim);font-size:13px;min-width:0}
+.step.done{color:#9fb3c8}
+.step.done .dot{color:var(--ok)}
+.step.cur{border-color:var(--accent);background:linear-gradient(180deg,#122238,#0e1a2a);color:var(--text);box-shadow:0 0 0 1px rgba(47,125,246,.25),0 6px 18px rgba(47,125,246,.12)}
+.step.cur .dot{color:var(--accent)}
+.step .sub{display:block;font-size:11px;color:var(--muted);margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.step .dot{font-size:14px}
+
+main{max-width:2000px;padding:12px 18px 40px}
+
+/* 面板 */
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.panel h2{margin:0;font-size:17px}
+.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.hint{margin-top:8px;font-size:12.5px;color:var(--dim);line-height:1.7}
+.hint b{color:#b9c9da;font-weight:600}
+.merge-badge{border:1px dashed #4c2f8f;color:#c4b5fd;background:#161027;border-radius:8px;padding:1px 8px;font-size:11.5px}
+
+/* 工具栏 */
+.toolbar{display:flex;align-items:center;gap:8px;margin-top:12px;flex-wrap:wrap}
+.fchip{padding:3px 12px;border-radius:999px;border:1px solid var(--line2);background:#121d29;color:var(--dim);font-size:12.5px;cursor:pointer}
+.fchip.on{background:#12263f;border-color:var(--accent);color:#cfe2ff}
+.toolbar .search{width:260px;margin-left:auto}
+
+/* 列表 */
+.list{margin-top:12px;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:var(--panel)}
+.thead,.srow{display:grid;grid-template-columns:96px 100px minmax(260px,1.45fr) minmax(225px,1.15fr) 176px 138px 164px 186px;gap:12px;padding:10px 14px}
+.thead{background:var(--panel2);border-bottom:1px solid var(--line);font-size:12px;color:var(--muted)}
+.srow{border-bottom:1px solid var(--line);align-items:start;transition:background .12s}
+.srow:last-child{border-bottom:none}
+.srow:hover{background:#0f1925}
+.srow.hide{display:none}
+
+.c-seq{padding-top:2px}
+.c-seq b{font-size:15px}
+.c-seq .grp{display:inline-block;margin-top:4px;font-size:11px;color:var(--violet);border:1px solid #3a2b63;background:#171126;border-radius:6px;padding:0 6px}
+
+.c-char{display:flex;align-items:center;gap:7px;padding-top:2px}
+.avatar{width:30px;height:30px;border-radius:50%;background:#1b2a3a;border:1px solid var(--line2);display:inline-flex;align-items:center;justify-content:center;font-size:16px;flex:none}
+
+.clip{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;color:#c9d6e4;font-size:13px;line-height:1.55;cursor:default}
+.clip.mono{font-family:ui-monospace,Menlo,monospace;font-size:12.5px}
+[data-tip]{cursor:pointer}
+
+.c-speak .line{margin-top:4px}
+.av-line{display:flex;align-items:center;gap:6px;margin-top:5px;flex-wrap:wrap}
+.srow.abandoned{opacity:.52}
+.srow.abandoned:hover{opacity:.8}
+
+/* 缩略图 */
+.thumb{position:relative;width:34px;height:47px;border-radius:6px;border:1px solid var(--line2);display:inline-flex;align-items:center;justify-content:center;font-size:15px;overflow:hidden;background:linear-gradient(160deg,#1c2f42,#101b28)}
+.thumb.portrait{background:linear-gradient(160deg,#243248,#131022)}
+.thumb.scene{background:linear-gradient(160deg,#1d3b3a,#0f1c22)}
+.thumb.shotimg{background:linear-gradient(160deg,#1c3550,#101b28)}
+.thumb .n{position:absolute;left:2px;top:2px;font-size:9px;line-height:1;padding:1px 3px;border-radius:4px;background:rgba(0,0,0,.55);color:#cfe2ff}
+.c-refs{display:flex;align-items:center;gap:5px;flex-wrap:wrap;padding-top:2px}
+.cnt{font-size:11px;color:var(--dim);background:#16222f;border:1px solid var(--line2);border-radius:999px;padding:0 7px}
+.addref{width:34px;height:47px;border-radius:6px;border:1px dashed #3a4d63;background:transparent;color:var(--dim);font-size:17px;display:inline-flex;align-items:center;justify-content:center}
+.addref:hover{border-color:var(--accent);color:#9cc2ff}
+
+.mainbox{position:relative;display:inline-block}
+.mainimg{width:54px;height:76px;border-radius:7px;border:1px solid var(--line2);background:linear-gradient(160deg,#1c3550,#101b28);display:flex;align-items:center;justify-content:center;font-size:20px}
+.shared{position:absolute;left:0;bottom:-7px;font-size:10px;padding:0 5px;border-radius:5px;background:#2a1d4d;color:#c4b5fd;border:1px solid #4c2f8f;white-space:nowrap}
+.no-main{width:54px;height:76px;border-radius:7px;border:1px dashed #3a4d63;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;color:var(--muted);font-size:11px;background:transparent}
+.c-main .mv{display:block;margin-top:9px;font-size:11px;color:#9cc2ff;background:none;border:none;padding:0;cursor:pointer}
+.c-main .mv:hover{text-decoration:underline}
+
+.c-prompt{display:flex;flex-direction:column;gap:6px;align-items:flex-start}
+.c-prompt .btns{display:flex;gap:6px}
+
+.c-ops{display:flex;flex-direction:column;gap:6px;align-items:flex-start}
+.c-ops .line2{display:flex;gap:6px;flex-wrap:wrap}
+
+/* 自定义浮层 */
+#tip{position:fixed;z-index:200;max-width:430px;background:#1b2836;border:1px solid #33506e;border-radius:9px;padding:9px 12px;font-size:12.5px;line-height:1.65;color:#dbe7f3;box-shadow:0 12px 32px rgba(0,0,0,.5);opacity:0;pointer-events:none;transition:opacity .12s}
+#tip.on{opacity:1}
+
+/* 弹窗 */
+.mask{position:fixed;inset:0;z-index:100;background:rgba(3,6,10,.66);backdrop-filter:blur(3px);display:none;align-items:center;justify-content:center}
+.mask.on{display:flex}
+.modal{background:var(--panel);border:1px solid #2b3e53;border-radius:14px;box-shadow:0 24px 80px rgba(0,0,0,.6);display:flex;flex-direction:column;max-height:86vh}
+.m-head{display:flex;align-items:center;gap:10px;padding:13px 16px;border-bottom:1px solid var(--line)}
+.m-head b{font-size:15px}
+.m-body{padding:14px 16px;overflow-y:auto}
+.m-foot{display:flex;align-items:center;gap:10px;padding:11px 16px;border-top:1px solid var(--line);background:var(--panel2);border-radius:0 0 14px 14px}
+
+/* 参考图弹窗 */
+#m-ref .modal{width:980px}
+.ref-tabs{display:flex;gap:8px;align-items:center;margin-bottom:12px}
+.ref-tabs .search{margin-left:auto;width:240px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:12px}
+.cell{position:relative;border:2px solid var(--line2);border-radius:10px;overflow:hidden;cursor:pointer;background:var(--panel2)}
+.cell:hover{border-color:#3b5570}
+.cell.sel{border-color:var(--accent);box-shadow:0 0 0 3px rgba(47,125,246,.22)}
+.cell .graphic{height:150px;display:flex;align-items:center;justify-content:center;font-size:40px;background:linear-gradient(160deg,#1c2f42,#101b28)}
+.cell.portrait .graphic{background:linear-gradient(160deg,#243248,#131022)}
+.cell.scene .graphic{background:linear-gradient(160deg,#1d3b3a,#0f1c22)}
+.cell .tag{position:absolute;left:7px;top:7px;font-size:11px;padding:1px 7px;border-radius:6px;background:rgba(8,12,18,.78);border:1px solid #33506e;color:#a9c4e0}
+.cell .tag.violet{border-color:#4c2f8f;color:#c4b5fd}
+.cell .cap{padding:6px 9px;font-size:12px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cell .tick{position:absolute;right:7px;top:7px;width:20px;height:20px;border-radius:50%;border:1px solid #33506e;background:rgba(8,12,18,.6);display:flex;align-items:center;justify-content:center;font-size:12px;color:transparent}
+.cell.sel .tick{background:var(--accent);border-color:var(--accent);color:#fff}
+.cell.hide{display:none}
+.sel-count{color:#9cc2ff}
+
+/* 主图弹窗 */
+#m-main .modal{width:900px}
+.sect-title{font-size:13px;color:var(--dim);margin:14px 0 9px;display:flex;align-items:center;gap:8px}
+.sect-title:first-child{margin-top:0}
+.main-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(118px,1fr));gap:12px}
+.mcell{position:relative;border:2px solid var(--line2);border-radius:10px;overflow:hidden;cursor:pointer;background:var(--panel2)}
+.mcell .graphic{height:128px;display:flex;align-items:center;justify-content:center;font-size:34px;background:linear-gradient(160deg,#1c3550,#101b28)}
+.mcell .cap{padding:5px 9px;font-size:12px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mcell.sel{border-color:var(--accent);box-shadow:0 0 0 3px rgba(47,125,246,.22)}
+.mcell .vtag{position:absolute;left:7px;top:7px;font-size:11px;padding:1px 7px;border-radius:6px;background:rgba(8,12,18,.78);border:1px solid #33506e;color:#a9c4e0}
+.mcell .warnk{position:absolute;right:7px;top:7px;font-size:10.5px;padding:1px 6px;border-radius:6px;background:#2a1d4d;border:1px solid #4c2f8f;color:#c4b5fd}
+.mcell.hide{display:none}
+
+/* 提示词弹窗 */
+#m-prompt .modal{width:1000px}
+.pt-tabs{display:flex;gap:8px;align-items:center;margin-bottom:12px}
+.pt-tabs .t{padding:5px 14px;border-radius:8px;border:1px solid var(--line2);background:#121d29;color:var(--dim);cursor:pointer;font-size:13px}
+.pt-tabs .t.on{background:#12263f;border-color:var(--accent);color:#cfe2ff}
+.ai-row{display:flex;gap:8px;align-items:center;padding:9px 12px;border:1px dashed #3f335e;background:#151026;border-radius:10px;margin-bottom:12px;flex-wrap:wrap}
+.ai-row .lab{font-size:12.5px;color:#c4b5fd}
+.ai-row button{border-color:#4c2f8f;background:#1d1433;color:#d6cbff}
+.ai-row button:hover{background:#261a44}
+.pt-refseq{display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap}
+.pt-refseq .seq{display:flex;align-items:center;gap:6px;padding:5px 8px;border:1px solid var(--line2);border-radius:9px;background:var(--panel2)}
+.pt-refseq .seq i{font-style:normal;width:18px;height:18px;border-radius:50%;background:#12263f;border:1px solid var(--accent);color:#9cc2ff;font-size:11px;display:inline-flex;align-items:center;justify-content:center}
+.field{margin-bottom:11px}
+.field label{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--dim);margin-bottom:5px}
+.field textarea{width:100%}
+.field .tip-in{font-size:11.5px;color:var(--muted)}
+.pt-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.pt-grid .field:first-child{grid-column:1 / -1}
+</style>
+</head>
+<body>
+
+<div class="demo-note">🎨 <b>交互设计稿 v2（mock 数据，非真实页面）</b>· 关键变化：① 原「融合图与口型 / 素材交付 / 已完成」三阶段合并为「分镜生成」一步；② 卡片流改为传统筛选列表；③ 图与提示词全部人工编辑、AI 仅辅助；④ 说话镜头行内两步：配音（合成角色说话声音）→ 合成说话视频；⑤ 分镜支持标记放弃制作。请圈注确认后落地。</div>
+
+<header class="top">
+  <h1>故事视频工作台</h1>
+  <span class="dim">#22 抢劫的劳动论</span>
+  <span class="chip ok">可推进</span>
+  <span class="chip">已完成</span>
+  <span class="chip mono">360x640</span>
+  <span class="chip">角色 2 · 场景 1 · 镜头 6 · 说话 3</span>
+  <span class="spacer"></span>
+  <button class="sm" title="成片合成导出（原素材交付阶段的功能，合并后收进本页，完成主图后可用）">合成导出</button>
+  <button class="ghost sm" title="返回功能主页（/）">🏠 主页</button>
+</header>
+
+<div class="stagebar">
+  <div class="step done"><span class="dot">✓</span><span>录入原文<span class="sub">原文与剧本</span></span></div>
+  <div class="step done"><span class="dot">✓</span><span>分镜确认<span class="sub">拆分镜与台词</span></span></div>
+  <div class="step done"><span class="dot">✓</span><span>角色图<span class="sub">定妆图 2 张</span></span></div>
+  <div class="step done"><span class="dot">✓</span><span>场景图<span class="sub">空镜 1 张</span></span></div>
+  <div class="step cur"><span class="dot">●</span><span>分镜生成<span class="sub">主图 / 提示词 / 配音 / 说话视频 · 人工确认</span></span>
+    <span class="spacer"></span><span class="merge-badge" title="原三阶段已合并：融合图与口型 + 素材交付 + 已完成">合并 3 → 1</span>
+  </div>
+</div>
+
+<main>
+  <section class="panel">
+    <div class="row">
+      <h2>分镜生成</h2>
+      <span class="chip" title="本故事镜头总数">镜头 6</span>
+      <span class="chip" title="需要口型的说话镜头数">说话 3</span>
+      <span class="chip" title="已有主图的镜头 / 全部镜头">主图 4/6</span>
+      <span class="chip" title="已合成配音的说话镜头 / 说话镜头数">配音 2/3</span>
+      <span class="chip" title="说话视频成片数 / 说话镜头数">说话视频 1/3</span>
+      <span class="chip warn" title="已标记放弃制作的镜头数">放弃 1</span>
+      <span class="chip mono">368x640</span>
+      <span class="spacer"></span>
+      <span class="dim small">全部人工编辑 · AI 只做辅助</span>
+    </div>
+    <div class="hint">
+      每行一个镜头：<b>参考图</b>决定生成依据（角色图 / 场景图 / 其他分镜图，可多选）；<b>主图</b>每镜头只有一张，作为列表缩略与成片依据，可复用其他分镜的主图；
+      <b>提示词</b>分单图与多图融合两种写法，由你点按钮编写，不自动生成。说话镜头行内两步走：先<b>配音</b>（合成角色说话声音，可试听重配），再<b>合成说话视频</b>（推到数字人工作台）。
+      做不了的镜头可标记<b>放弃制作</b>。长文本悬停可看全文。
+    </div>
+
+    <div class="toolbar">
+      <span class="fchip on" data-filter="all">全部 6</span>
+      <span class="fchip" data-filter="speak">说话镜头 3</span>
+      <span class="fchip" data-filter="nomain">无主图 1</span>
+      <span class="fchip" data-filter="noprompt">未写提示词 1</span>
+      <span class="fchip" data-filter="abandoned">已放弃 1</span>
+      <input class="search" placeholder="搜索分镜内容 / 台词 / 角色…" data-search>
+    </div>
+  </section>
+
+  <section class="list">
+    <div class="thead">
+      <span>序号</span><span>角色</span><span>分镜内容</span><span>说话</span><span>参考图</span><span>主图</span><span>提示词</span><span>操作</span>
+    </div>
+
+    <!-- 行 1：不说话，有主图，融合提示词已写 -->
+    <div class="srow" data-speak="0" data-main="1" data-prompt="1" data-text="法官 开庭 宣判 法槌 审判席 敲击">
+      <div class="c-seq"><b>#1</b></div>
+      <div class="c-char"><span class="avatar">👨‍⚖️</span><span>法官</span></div>
+      <div class="clip" data-tip="法官立于审判席后方，右手高举法槌正对镜头敲下，黑袍平整，背景是法庭全景，正午硬光从高窗打进来，桌面上文件整齐。">法官立于审判席后方，右手高举法槌正对镜头敲下，黑袍平整，背景是法庭全景，正午硬光从高窗打进来…</div>
+      <div class="c-speak"><span class="chip">无台词</span></div>
+      <div class="c-refs">
+        <span class="thumb portrait" title="角色图：法官">👨‍⚖️</span>
+        <span class="thumb scene" title="场景图：法庭">🏛</span>
+        <span class="cnt" title="参考图共 2 张">共2</span>
+        <button class="addref" title="添加参考图（弹窗：角色图 / 场景图 / 其他分镜图）" data-open="ref">＋</button>
+      </div>
+      <div class="c-main">
+        <span class="mainbox"><span class="mainimg" title="主图 v3（点击打开主图选择）">🖼</span></span>
+        <button class="mv" data-open="main">更换主图</button>
+      </div>
+      <div class="c-prompt"><span class="chip run">融合·已写</span><span class="btns"><button class="sm" data-open="prompt" data-mode="single" title="编写单图提示词（基于一张参考图）">单图</button><button class="sm" data-open="prompt" data-mode="fusion" title="编写多图融合提示词（按参考图顺序融合）">融合</button></span></div>
+      <div class="c-ops"><button class="sm primary" title="按提示词生成该镜头新图（不自动，点了才生成）">⟳ 生成图</button><span class="line2"><button class="sm ghost" title="标记该镜头不做：不参与配音 / 说话视频 / 成片，可随时恢复">放弃制作</button></span></div>
+    </div>
+
+    <!-- 行 2：说话，主图共享自 #3，已配音，说话视频成片 -->
+    <div class="srow" data-speak="1" data-main="1" data-prompt="1" data-text="被告 低头 被告席 辩解 我没有抢">
+      <div class="c-seq"><b>#2</b></div>
+      <div class="c-char"><span class="avatar">🧑‍💼</span><span>被告</span></div>
+      <div class="clip" data-tip="被告站在被告席内，微微低头，双手交叠放在栏杆上，金色短发垂下来挡住半个眼睛，背景是法庭侧墙与国徽浮雕。">被告站在被告席内，微微低头，双手交叠放在栏杆上，金色短发垂下来挡住半个眼睛…</div>
+      <div class="c-speak">
+        <span class="chip ok">说话</span>
+        <div class="clip line" data-tip="“我没有抢，我只是拿回了属于我自己的东西。三年的工钱，一分都没给过。”">“我没有抢，我只是拿回了属于我自己的东西。三年的工钱，一分…</div>
+        <div class="av-line"><span class="chip ok" title="已合成角色说话声音">配音·已合成</span><button class="sm ghost" title="试听这段配音">▶ 试听</button><button class="sm ghost" title="按台词重新合成配音（TTS）">重配</button></div>
+        <div class="av-line"><span class="chip ok" title="数字人说话视频已回流成片">说话视频·成片</span><button class="sm" title="推到数字人工作台合成说话视频（在那边确认裁剪、查看进度）">合成说话视频 ↗</button></div>
+      </div>
+      <div class="c-refs">
+        <span class="thumb portrait" title="角色图：被告">🧑‍💼</span>
+        <span class="thumb scene" title="场景图：法庭">🏛</span>
+        <span class="cnt">共2</span>
+        <button class="addref" data-open="ref" title="添加参考图">＋</button>
+      </div>
+      <div class="c-main">
+        <span class="mainbox"><span class="mainimg" title="主图（共享自 #3）">🖼</span><span class="shared">共享自 #3</span></span>
+        <button class="mv" data-open="main">更换主图</button>
+      </div>
+      <div class="c-prompt"><span class="chip run">融合·已写</span><span class="btns"><button class="sm" data-open="prompt" data-mode="single">单图</button><button class="sm" data-open="prompt" data-mode="fusion">融合</button></span></div>
+      <div class="c-ops">
+        <button class="sm primary">⟳ 生成图</button>
+        <span class="line2"><button class="sm ghost" title="按当前主图与配音重新提交说话视频（同任务号幂等）">重试视频</button><button class="sm ghost" title="标记该镜头不做：不参与配音 / 说话视频 / 成片，可随时恢复">放弃制作</button></span>
+      </div>
+    </div>
+
+    <!-- 行 3：说话，自带主图 v2，参考图含其他分镜图，说话视频进行中 -->
+    <div class="srow" data-speak="1" data-main="1" data-prompt="1" data-text="被告 抬头 直视 血汗 劳动论 特写">
+      <div class="c-seq"><b>#3</b></div>
+      <div class="c-char"><span class="avatar">🧑‍💼</span><span>被告</span></div>
+      <div class="clip" data-tip="被告缓缓抬头直视镜头，眼神坚定，握紧栏杆的手指骨节发白，面部特写 3/4 侧，暖色侧光。">被告缓缓抬头直视镜头，眼神坚定，握紧栏杆的手指骨节发白，面部特写 3/4 侧…</div>
+      <div class="c-speak">
+        <span class="chip ok">说话</span>
+        <div class="clip line" data-tip="“你们写下的每一页劳动论，都浸着我们工人的血和汗。”">“你们写下的每一页劳动论，都浸着我们工人的血和汗。”…</div>
+        <div class="av-line"><span class="chip ok" title="已合成角色说话声音">配音·已合成</span><button class="sm ghost" title="试听这段配音">▶ 试听</button><button class="sm ghost" title="按台词重新合成配音（TTS）">重配</button></div>
+        <div class="av-line"><span class="chip run" title="数字人制作中">说话视频·进行中</span><button class="sm" title="打开数字人工作台查看进度 / 确认裁剪">合成说话视频 ↗</button></div>
+      </div>
+      <div class="c-refs">
+        <span class="thumb portrait" title="角色图：被告">🧑‍💼</span>
+        <span class="thumb scene" title="场景图：法庭">🏛</span>
+        <span class="thumb shotimg" title="分镜图：#2 主图"><span class="n">#2</span>🖼</span>
+        <span class="cnt">共3</span>
+        <button class="addref" data-open="ref" title="添加参考图">＋</button>
+      </div>
+      <div class="c-main">
+        <span class="mainbox"><span class="mainimg" title="主图 v2（本镜头自己的图）">🖼</span></span>
+        <button class="mv" data-open="main">更换主图</button>
+      </div>
+      <div class="c-prompt"><span class="chip run">融合·已写</span><span class="btns"><button class="sm" data-open="prompt" data-mode="single">单图</button><button class="sm" data-open="prompt" data-mode="fusion">融合</button></span></div>
+      <div class="c-ops">
+        <button class="sm primary">⟳ 生成图</button>
+        <span class="line2"><button class="sm ghost" title="该镜头不做说话视频，成片阶段用静帧兜底">跳过视频</button><button class="sm ghost" title="标记该镜头不做：不参与配音 / 说话视频 / 成片，可随时恢复">放弃制作</button></span>
+      </div>
+    </div>
+
+    <!-- 行 4：说话，无主图、未写提示词、未配音 -->
+    <div class="srow" data-speak="1" data-main="0" data-prompt="0" data-text="法官 制止 抬手 安静 证据 宣判">
+      <div class="c-seq"><b>#4</b></div>
+      <div class="c-char"><span class="avatar">👨‍⚖️</span><span>法官</span></div>
+      <div class="clip" data-tip="法官抬手制止旁听席的骚动，眉头紧锁，法槌停在半空，背景虚化的法庭全景。">法官抬手制止旁听席的骚动，眉头紧锁，法槌停在半空…</div>
+      <div class="c-speak">
+        <span class="chip ok">说话</span>
+        <div class="clip line" data-tip="“安静。法庭上只看证据，不看眼泪。”">“安静。法庭上只看证据，不看眼泪。”</div>
+        <div class="av-line"><span class="chip" title="还没有合成配音">未配音</span><button class="sm" title="按台词合成角色说话声音（不依赖主图，可先配）">配音</button></div>
+        <div class="av-line"><button class="sm" disabled title="先设主图并配音，才能合成说话视频">合成说话视频</button><span class="dim small" title="需要先有主图">缺主图</span></div>
+      </div>
+      <div class="c-refs">
+        <span class="thumb portrait" title="角色图：法官">👨‍⚖️</span>
+        <span class="thumb scene" title="场景图：法庭">🏛</span>
+        <span class="cnt">共2</span>
+        <button class="addref" data-open="ref" title="添加参考图">＋</button>
+      </div>
+      <div class="c-main">
+        <span class="no-main" title="还没有主图：点「选主图」从本分镜的图或其他分镜主图里选"><span>未设主图</span></span>
+        <button class="mv" data-open="main">选主图</button>
+      </div>
+      <div class="c-prompt"><span class="chip">未写</span><span class="btns"><button class="sm" data-open="prompt" data-mode="single">单图</button><button class="sm" data-open="prompt" data-mode="fusion">融合</button></span></div>
+      <div class="c-ops"><button class="sm primary" disabled title="先写提示词">⟳ 生成图</button><span class="line2"><button class="sm ghost" title="标记该镜头不做：不参与配音 / 说话视频 / 成片，可随时恢复">放弃制作</button></span></div>
+    </div>
+
+    <!-- 行 5：不说话，场景单图 -->
+    <div class="srow" data-speak="0" data-main="1" data-prompt="1" data-text="法庭 全景 空镜 无人">
+      <div class="c-seq"><b>#5</b></div>
+      <div class="c-char"><span class="dim">—</span></div>
+      <div class="clip" data-tip="法庭全景空镜：审判席、被告席、旁听席依次排列，无人，顶部天窗投下斜光柱。">法庭全景空镜：审判席、被告席、旁听席依次排列，无人…</div>
+      <div class="c-speak"><span class="chip">无台词</span></div>
+      <div class="c-refs">
+        <span class="thumb scene" title="场景图：法庭">🏛</span>
+        <span class="cnt">共1</span>
+        <button class="addref" data-open="ref" title="添加参考图">＋</button>
+      </div>
+      <div class="c-main">
+        <span class="mainbox"><span class="mainimg" title="主图 v1">🖼</span></span>
+        <button class="mv" data-open="main">更换主图</button>
+      </div>
+      <div class="c-prompt"><span class="chip run">单图·已写</span><span class="btns"><button class="sm" data-open="prompt" data-mode="single">单图</button><button class="sm" data-open="prompt" data-mode="fusion">融合</button></span></div>
+      <div class="c-ops"><button class="sm primary">⟳ 生成图</button><span class="line2"><button class="sm ghost" title="标记该镜头不做：不参与配音 / 说话视频 / 成片，可随时恢复">放弃制作</button></span></div>
+    </div>
+
+    <!-- 行 6：已放弃制作 -->
+    <div class="srow abandoned" data-speak="0" data-main="0" data-prompt="0" data-abandoned="1" data-text="法槌 特写 落下 桌面">
+      <div class="c-seq"><b>#6</b></div>
+      <div class="c-char"><span class="dim">—</span></div>
+      <div class="clip" data-tip="法槌落在底座上的特写，木质纹理清晰，旁边散落几张盖了红章的判决书。">法槌落在底座上的特写，木质纹理清晰，旁边散落几张盖了红章的判决书…</div>
+      <div class="c-speak"><span class="chip">无台词</span><span class="chip warn" title="该镜头已标记放弃，不参与成片">已放弃</span></div>
+      <div class="c-refs">
+        <span class="thumb scene" title="场景图：法庭">🏛</span>
+        <span class="cnt">共1</span>
+        <button class="addref" data-open="ref" title="添加参考图">＋</button>
+      </div>
+      <div class="c-main">
+        <span class="no-main" title="还没有主图"><span>未设主图</span></span>
+        <button class="mv" data-open="main">选主图</button>
+      </div>
+      <div class="c-prompt"><span class="chip">未写</span><span class="btns"><button class="sm" data-open="prompt" data-mode="single">单图</button><button class="sm" data-open="prompt" data-mode="fusion">融合</button></span></div>
+      <div class="c-ops"><button class="sm primary" disabled title="已放弃制作，不生成">⟳ 生成图</button><span class="line2"><button class="sm" title="恢复该镜头的正常制作流程">恢复制作</button></span></div>
+    </div>
+  </section>
+</main>
+
+<div id="tip"></div>
+
+<!-- ① 参考图选择弹窗 -->
+<div class="mask" id="m-ref">
+  <div class="modal" role="dialog" aria-label="添加参考图">
+    <div class="m-head"><b>为镜头 #2 添加参考图</b><span class="dim small">角色图 / 场景图 / 其他分镜图，可多选</span><span class="spacer" style="flex:1"></span><span class="chip">已选 <span class="sel-count" data-selcount>0</span> 张</span><button class="ghost sm" data-close>✕</button></div>
+    <div class="m-body">
+      <div class="ref-tabs">
+        <span class="fchip on" data-reftab="all">全部 8</span>
+        <span class="fchip" data-reftab="character">角色图 2</span>
+        <span class="fchip" data-reftab="scene">场景图 1</span>
+        <span class="fchip" data-reftab="shot">分镜图 5</span>
+        <input class="search" placeholder="搜索名称 / 分镜号…" data-refsearch>
+      </div>
+      <div class="grid">
+        <div class="cell portrait" data-kind="character" data-name="角色图 法官"><div class="graphic">👨‍⚖️</div><span class="tag">角色</span><span class="tick">✓</span><div class="cap">法官 · 定妆图 v2</div></div>
+        <div class="cell portrait" data-kind="character" data-name="角色图 被告"><div class="graphic">🧑‍💼</div><span class="tag">角色</span><span class="tick">✓</span><div class="cap">被告 · 定妆图 v3</div></div>
+        <div class="cell scene" data-kind="scene" data-name="场景图 法庭"><div class="graphic">🏛</div><span class="tag">场景</span><span class="tick">✓</span><div class="cap">法庭 · 空镜 v1</div></div>
+        <div class="cell" data-kind="shot" data-name="分镜图 #1"><div class="graphic">⚖️</div><span class="tag violet">分镜 #1</span><span class="tick">✓</span><div class="cap">#1 法官敲槌 · 主图</div></div>
+        <div class="cell" data-kind="shot" data-name="分镜图 #3"><div class="graphic">😠</div><span class="tag violet">分镜 #3</span><span class="tick">✓</span><div class="cap">#3 被告抬头 · 主图</div></div>
+        <div class="cell" data-kind="shot" data-name="分镜图 #3 v1"><div class="graphic">🙂</div><span class="tag violet">分镜 #3</span><span class="tick">✓</span><div class="cap">#3 被告抬头 · v1</div></div>
+        <div class="cell" data-kind="shot" data-name="分镜图 #5"><div class="graphic">🏟</div><span class="tag violet">分镜 #5</span><span class="tick">✓</span><div class="cap">#5 法庭全景 · 主图</div></div>
+        <div class="cell" data-kind="shot" data-name="分镜图 #1 v2"><div class="graphic">🔨</div><span class="tag violet">分镜 #1</span><span class="tick">✓</span><div class="cap">#1 法官敲槌 · v2</div></div>
+      </div>
+    </div>
+    <div class="m-foot">
+      <span class="dim small">参考图只作为生成与写提示词的依据，按添加顺序排列；融合提示词会按该顺序喂给模型。</span>
+      <span class="spacer" style="flex:1"></span>
+      <button data-close>取消</button>
+      <button class="primary" data-close title="把勾选的图加入本镜头参考图">确认添加</button>
+    </div>
+  </div>
+</div>
+
+<!-- ② 主图选择弹窗 -->
+<div class="mask" id="m-main">
+  <div class="modal" role="dialog" aria-label="选择主图">
+    <div class="m-head"><b>为镜头 #2 选择主图</b><span class="dim small">每个镜头只有一张主图；可复用其他分镜的主图</span><span class="spacer" style="flex:1"></span><button class="ghost sm" data-close>✕</button></div>
+    <div class="m-body">
+      <div class="sect-title">本镜头已生成的图</div>
+      <div class="main-grid">
+        <div class="mcell"><div class="graphic">🧍</div><span class="vtag">v1</span><div class="cap">#2 · v1（低头）</div></div>
+        <div class="mcell sel"><div class="graphic">🧎</div><span class="vtag">v2</span><div class="cap">#2 · v2（低头手交叠）</div></div>
+        <div class="mcell"><div class="graphic">😔</div><span class="vtag">v3</span><div class="cap">#2 · v3（侧脸）</div></div>
+      </div>
+      <div class="sect-title">复用其他分镜的主图</div>
+      <div class="main-grid">
+        <div class="mcell"><div class="graphic">🔨</div><span class="vtag">#1</span><div class="cap">#1 法官敲槌 · 主图 v3</div></div>
+        <div class="mcell"><div class="graphic">😠</div><span class="vtag">#3</span><span class="warnk">已共享</span><div class="cap">#3 被告抬头 · 主图 v2</div></div>
+        <div class="mcell"><div class="graphic">🏟</div><span class="vtag">#5</span><div class="cap">#5 法庭全景 · 主图 v1</div></div>
+      </div>
+    </div>
+    <div class="m-foot">
+      <span class="dim small">选中「其他分镜主图」后，本镜头与该分镜共用同一张，会显示「共享自 #N」角标。</span>
+      <span class="spacer" style="flex:1"></span>
+      <button data-close>取消</button>
+      <button class="primary" data-close>确认</button>
+    </div>
+  </div>
+</div>
+
+<!-- ③ 提示词编辑弹窗 -->
+<div class="mask" id="m-prompt">
+  <div class="modal" role="dialog" aria-label="提示词编辑">
+    <div class="m-head"><b>镜头 #2 · 提示词编辑</b><span class="chip">被告 · 说话</span><span class="dim small" data-tip="“我没有抢，我只是拿回了属于我自己的东西。三年的工钱，一分都没给过。”">台词：我没有抢，我只是拿回了属于我自己的东西…</span><span class="spacer" style="flex:1"></span><button class="ghost sm" data-close>✕</button></div>
+    <div class="m-body">
+      <div class="pt-tabs">
+        <span class="t" data-ptmode="single">单图提示词</span>
+        <span class="t on" data-ptmode="fusion">多图融合提示词</span>
+        <span class="spacer" style="flex:1"></span>
+        <span class="dim small">提示词不回写自动生成，改完保存后点「生成图」才出图</span>
+      </div>
+
+      <div class="pt-refseq">
+        <span class="dim small">参考图顺序（融合按此顺序）：</span>
+        <span class="seq"><i>1</i><span class="thumb portrait" style="width:26px;height:36px;font-size:13px">🧑‍💼</span>被告定妆图</span>
+        <span class="seq"><i>2</i><span class="thumb scene" style="width:26px;height:36px;font-size:13px">🏛</span>法庭空镜</span>
+        <span class="seq"><i>3</i><span class="thumb shotimg" style="width:26px;height:36px;font-size:13px">🖼</span>#3 主图</span>
+        <button class="ghost sm" data-open="ref" title="增删参考图">编辑参考图…</button>
+      </div>
+
+      <div class="ai-row">
+        <span class="lab">✨ AI 辅助（草稿，人工再改）：</span>
+        <button class="sm" data-ai="write" title="根据分镜内容 + 参考图让 LLM 起草三栏提示词">AI 写提示词</button>
+        <button class="sm" data-ai="fusion" title="按参考图顺序写人物场景融合新图的提示词">AI 融合重写</button>
+        <span class="dim small">结果只填进下面的输入框，不落库、不自动生成图</span>
+      </div>
+
+      <div class="pt-grid">
+        <div class="field">
+          <label>元提示词 <span class="tip-in">（写提示词的提示词，LLM 重写时用）</span></label>
+          <textarea rows="2" placeholder="例：按参考图顺序融合角色与场景，输出一条 FLUX 英文提示词…"></textarea>
+        </div>
+        <div class="field">
+          <label>中文提示词 <span class="tip-in">（审阅用）</span></label>
+          <textarea rows="4">参考图1是被告定妆图，参考图2是法庭空镜，参考图3是同一角色抬头的参考；把角色放进被告席，微微低头双手交叠，保留角色发色与服装，暖色侧光，动漫赛璐璐风格，3/4 正面朝镜头。</textarea>
+        </div>
+        <div class="field">
+          <label>英文提示词 <span class="tip-in">（实际喂给模型的提示词）</span></label>
+          <textarea rows="4">anime cel style, the defendant from image 1 standing at the dock from image 2, head slightly lowered, hands folded on the railing, blond hair, dark suit, warm side light, 3/4 front view facing camera, courtroom background.</textarea>
+        </div>
+      </div>
+    </div>
+    <div class="m-foot">
+      <span class="dim small">保存后回到列表，点「生成图」才会真正出图。</span>
+      <span class="spacer" style="flex:1"></span>
+      <button title="只写入改动字段，不翻译">💾 保存提示词</button>
+      <button title="把中文提示词翻译成英文并一起保存">🌐 保存并翻译</button>
+      <button class="primary" title="保存并按此提示词生成该镜头新图">🖼 保存并生成图</button>
+    </div>
+  </div>
+</div>
+
+<script>
+// ---------- 自定义悬浮浮层（长文本）----------
+const tip = document.getElementById('tip');
+let tipTimer = null;
+document.addEventListener('mouseover', (e) => {
+  const t = e.target.closest('[data-tip]');
+  if (!t) return;
+  clearTimeout(tipTimer);
+  tipTimer = setTimeout(() => {
+    tip.textContent = t.dataset.tip;
+    tip.classList.add('on');
+    const r = t.getBoundingClientRect();
+    const w = Math.min(430, Math.max(200, tip.offsetWidth));
+    let left = r.left;
+    if (left + w > innerWidth - 12) left = innerWidth - w - 12;
+    let top = r.bottom + 8;
+    if (top + tip.offsetHeight > innerHeight - 10) top = r.top - tip.offsetHeight - 8;
+    tip.style.left = Math.max(8, left) + 'px';
+    tip.style.top = Math.max(8, top) + 'px';
+  }, 120);
+});
+document.addEventListener('mouseout', (e) => {
+  if (e.target.closest('[data-tip]')) { clearTimeout(tipTimer); tip.classList.remove('on'); }
+});
+
+// ---------- 弹窗开关 ----------
+function openMask(id) { document.getElementById(id)?.classList.add('on'); }
+function closeMask(m) { m.classList.remove('on'); }
+document.querySelectorAll('[data-open]').forEach(b => b.addEventListener('click', (e) => {
+  e.stopPropagation();
+  const id = 'm-' + b.dataset.open;
+  openMask(id);
+  if (id === 'm-prompt' && b.dataset.mode) setPtMode(b.dataset.mode);
+}));
+document.querySelectorAll('.mask').forEach(m => {
+  m.addEventListener('mousedown', (e) => { if (e.target === m) closeMask(m); });
+  m.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => closeMask(m)));
+});
+
+// ---------- 列表筛选 ----------
+const rows = [...document.querySelectorAll('.srow')];
+const fchips = [...document.querySelectorAll('.toolbar .fchip')];
+let filter = 'all';
+function applyFilter() {
+  const q = document.querySelector('[data-search]').value.trim();
+  rows.forEach(r => {
+    let show = true;
+    const ab = r.dataset.abandoned === '1';
+    if (filter === 'speak') show = r.dataset.speak === '1' && !ab;
+    if (filter === 'nomain') show = r.dataset.main === '0' && !ab;
+    if (filter === 'noprompt') show = r.dataset.prompt === '0' && !ab;
+    if (filter === 'abandoned') show = ab;
+    if (show && q && !(r.dataset.text || '').includes(q)) show = false;
+    r.classList.toggle('hide', !show);
+  });
+}
+fchips.forEach(c => c.addEventListener('click', () => {
+  fchips.forEach(x => x.classList.remove('on'));
+  c.classList.add('on');
+  filter = c.dataset.filter;
+  applyFilter();
+}));
+document.querySelector('[data-search]').addEventListener('input', applyFilter);
+
+// ---------- 参考图弹窗：筛选 + 多选 ----------
+const refTabs = [...document.querySelectorAll('[data-reftab]')];
+const refCells = [...document.querySelectorAll('#m-ref .cell')];
+let refKind = 'all';
+function applyRefFilter() {
+  const q = document.querySelector('[data-refsearch]').value.trim();
+  refCells.forEach(c => {
+    let show = refKind === 'all' || c.dataset.kind === refKind;
+    if (show && q && !(c.dataset.name || '').includes(q)) show = false;
+    c.classList.toggle('hide', !show);
+  });
+}
+refTabs.forEach(t => t.addEventListener('click', () => {
+  refTabs.forEach(x => x.classList.remove('on'));
+  t.classList.add('on');
+  refKind = t.dataset.reftab;
+  applyRefFilter();
+}));
+document.querySelector('[data-refsearch]').addEventListener('input', applyRefFilter);
+const selCountEl = document.querySelector('[data-selcount]');
+refCells.forEach(c => c.addEventListener('click', () => {
+  c.classList.toggle('sel');
+  selCountEl.textContent = refCells.filter(x => x.classList.contains('sel')).length;
+}));
+
+// ---------- 主图弹窗：单选 ----------
+const mCells = [...document.querySelectorAll('.mcell')];
+mCells.forEach(c => c.addEventListener('click', () => {
+  mCells.forEach(x => x.classList.remove('sel'));
+  c.classList.add('sel');
+}));
+
+// ---------- 提示词弹窗：模式切换 + AI 辅助 mock ----------
+function setPtMode(mode) {
+  document.querySelectorAll('[data-ptmode]').forEach(t => t.classList.toggle('on', t.dataset.ptmode === mode));
+}
+document.querySelectorAll('[data-ptmode]').forEach(t => t.addEventListener('click', () => setPtMode(t.dataset.ptmode)));
+const taMeta = document.querySelectorAll('#m-prompt textarea')[0];
+const taZh = document.querySelectorAll('#m-prompt textarea')[1];
+const taEn = document.querySelectorAll('#m-prompt textarea')[2];
+document.querySelectorAll('[data-ai]').forEach(b => b.addEventListener('click', () => {
+  if (b.dataset.ai === 'write') {
+    taMeta.value = '按分镜内容描述画面，把参考图1的角色放进参考图2的场景，保持角色外观一致，输出一条 FLUX 英文提示词。';
+    taZh.value = '被告站在被告席内微微低头，双手交叠放在栏杆上，金色短发垂下，暖色侧光，动漫赛璐璐风格，3/4 正面朝镜头。';
+    taEn.value = 'anime cel style, blond defendant standing at the courtroom dock, head slightly lowered, hands folded on the railing, warm side light, 3/4 front view facing camera.';
+  } else {
+    taMeta.value = '按参考图顺序融合：图1人物 + 图2场景 + 图3姿态参考，写一条多图融合的 FLUX 提示词。';
+    taZh.value = '把参考图1的被告放进参考图2的法庭被告席，参考图3的抬头姿态与表情，保留发色服装，暖色侧光，动漫赛璐璐风格。';
+    taEn.value = 'fuse the defendant from image 1 into the courtroom dock from image 2, matching the raised-head pose from image 3, keep hair and outfit, warm side light, anime cel style.';
+  }
+  tip.textContent = '（mock）AI 草稿已填入输入框，未保存、未生成图';
+  tip.classList.add('on');
+  const r = b.getBoundingClientRect();
+  tip.style.left = Math.max(8, r.left) + 'px';
+  tip.style.top = (r.bottom + 8) + 'px';
+  setTimeout(() => tip.classList.remove('on'), 1600);
+}));
+
+// ---------- 截图辅助：?modal=ref|main|prompt 直接打开对应弹窗 ----------
+const qModal = new URLSearchParams(location.search).get('modal');
+if (qModal) {
+  openMask('m-' + qModal);
+  if (qModal === 'ref') {
+    document.querySelectorAll('#m-ref .cell').forEach((c, i) => { if (i === 0 || i === 1 || i === 2) c.classList.add('sel'); });
+    selCountEl.textContent = '3';
+  }
+}
+</script>
+</body>
+</html>
