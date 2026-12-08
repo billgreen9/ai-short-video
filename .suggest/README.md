@@ -57,7 +57,13 @@
 
 ### 4. `done.md`（开发方写回执）
 
-逐条对应 `agreed.md` 的编号：改了什么、涉及文件、如何验证（命令/结果）。**按轮次在文件末尾追加 `## R<N>` 区块，不覆盖上一轮**（历史回执是 `reopened` 判定的依据）。评审方据此复核，未闭环的在下一轮 `review-trae-rN.md` 里重提。文件头必须带 `diff-sha`（`{ git diff HEAD; git status --porcelain; } | shasum -a 1 | cut -c1-12`），用于确认回执对应的代码版本。
+逐条对应 `agreed.md` 的编号：改了什么、涉及文件、如何验证（命令/结果）。**按轮次在文件末尾追加 `## R<N>` 区块，不覆盖上一轮**（历史回执是 `reopened` 判定的依据）。评审方据此复核，未闭环的在下一轮 `review-trae-rN.md` 里重提。文件头必须带 `diff-sha`：
+
+```
+{ for f in $( { git diff HEAD --name-only; git ls-files --others --exclude-standard; } | grep -v '^\.suggest/' | sort -u ); do printf '== %s\n' "$f"; cat "$f" 2>/dev/null; done; } | shasum -a 1 | cut -c1-12
+```
+
+按「路径 + 文件内容」排序哈希，**排除 `.suggest/`、不受 `git add` / 暂存影响**。不要再用 `git status --porcelain` 版本——一暂存就变号（实测 `34ed102dae0f` → `04349645daf1`）。指纹只用于快速比对，不符时先比 `git diff` 内容。
 
 ### 5. `plan.md`（开发方写，评审方只读）
 
@@ -118,4 +124,5 @@ done → reopened（复核不通过，写明理由与证据）→ building
 ## 范围约定
 
 - 只审 `app/`、`editor/src/`、`pipeline/app/` 下的业务代码；不审 `node_modules`、`dist`、`__pycache__`、模型与媒体产物。
-- 以 `git status` 中的未提交改动为准（当前基线：11 个修改文件 + 新增 `app/api/ai.py`，`diff-sha=34ed102dae0f`）。
+- 以 `git status` 中的未提交改动为准（当前基线：11 个文件，`diff-sha=574cf93877c3`，不含 `.suggest/`）。HEAD 目前是 `e5eb8d7`（分支 `story`），两个新提交只含 `.gitignore` 与 `.suggest/README.md`，业务代码仍未提交。
+- **`.suggest/README.md` 已入库**，其余 `.suggest/*` 被忽略。协议文档的改动请单独提交，不要和业务代码混在同一个 commit 里；它也不计入 `diff-sha`。
