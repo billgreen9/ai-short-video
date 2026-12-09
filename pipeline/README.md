@@ -40,17 +40,21 @@ cp pipeline/.env.example pipeline/.env
 
 依赖本机已起：PostgreSQL 5432、Temporal 7233、Redis 6379、asset-store 8083。
 
+日常启动走项目根目录的单端口合并入口（画布后端 + 管线同进程，worker 随进程起线程）：
+
 ```bash
-cd pipeline
-
-# API 进程
-../.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8012
-
-# Worker 进程（另开终端）
-../.venv/bin/python -m app.workflow.worker
+cd /Users/liuquan/PycharmProjects/ai-short-video
+./start.sh    # 站点首页 http://localhost:8010/，工作台 /studio/
 ```
 
-健康检查：`GET http://127.0.0.1:8012/health`
+独立开发管线时才单独跑（页面配合 webapp 的 Vite dev，代理已指向 8010/8012 可改）：
+
+```bash
+cd pipeline
+../.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8012
+```
+
+健康检查：`GET http://localhost:8010/health`（独立模式为 `http://127.0.0.1:8012/health`）
 
 ## 当前阶段（Phase 7）
 

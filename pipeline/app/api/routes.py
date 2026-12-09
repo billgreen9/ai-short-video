@@ -47,7 +47,6 @@ class PromptSaveRequest(BaseModel):
     meta: str | None = None
     zh: str | None = None
     en: str | None = None
-    mode: str | None = None
 
 
 class PromptGenRequest(BaseModel):
@@ -57,13 +56,17 @@ class PromptGenRequest(BaseModel):
 class PromptTranslateRequest(BaseModel):
     meta: str | None = None
     zh: str
-    mode: str | None = None
 
 
 class PromptDraftRequest(BaseModel):
-    mode: str = "single"
+    zh: str | None = None
+
+
+class PromptOptimizeRequest(BaseModel):
     meta: str | None = None
     zh: str | None = None
+    en: str | None = None
+    basis: str = "zh"
 
 
 class ReviewRequest(BaseModel):
@@ -476,6 +479,18 @@ def story_jobs(story_id: int, session: Session = Depends(get_session)) -> dict[s
     return {"jobs": [_job_dto(j) for j in job_service.story_jobs(session, story_id)]}
 
 
+@router.post("/jobs/{job_id}/cancel")
+def cancel_job(job_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
+    """取消排队中的任务（运行中不可取消，等它跑完）。"""
+    job = job_service.cancel(session, job_id)
+    try:
+        stage_service.refresh(session, job.story_id)
+    except Exception:  # noqa: BLE001  取消已生效，刷新失败不影响结论
+        session.rollback()
+        log.exception("取消任务后刷新阶段运行态失败 story=%s", job.story_id)
+    return _job_dto(job)
+
+
 # ---------- 分镜 / 角色 / 场景 ----------
 
 @router.get("/stories/{story_id}/overview")
@@ -616,8 +631,6 @@ def save_prompt(
     if kind not in _PROMPT_KINDS:
         raise InvalidOutput(f"未知提示词类型: {kind}")
     obj = _prompt_obj(session, kind, obj_id)
-    if kind == "shot" and req.mode in ("single", "fusion"):
-        obj.prompt_mode = req.mode
     data = prompt_service.save(session, kind, obj, meta=req.meta, zh=req.zh, en=req.en)
     session.commit()
     return data
@@ -644,11 +657,28 @@ def translate_prompt(
     if kind not in _PROMPT_KINDS:
         raise InvalidOutput(f"未知提示词类型: {kind}")
     obj = _prompt_obj(session, kind, obj_id)
-    if kind == "shot" and req.mode in ("single", "fusion"):
-        obj.prompt_mode = req.mode
     data = prompt_service.translate(session, kind, obj, meta=req.meta, zh=req.zh)
     session.commit()
     return data
+
+
+@router.post("/{kind}s/{obj_id}/prompt/optimize")
+def optimize_prompt(
+    kind: str, obj_id: int, req: PromptOptimizeRequest, session: Session = Depends(get_session)
+) -> dict[str, Any]:
+    """让大模型优化现有中英提示词：只回填输入框，不落库、不自动生成图（同步调 LLM）。"""
+    if kind not in _PROMPT_KINDS:
+        raise InvalidOutput(f"未知提示词类型: {kind}")
+    obj = _prompt_obj(session, kind, obj_id)
+    refs: list[str] = []
+    if kind == "shot":
+        story = session.get(Story, obj.story_id)
+        refs = [it["label"] for it in board_service.effective_ref_items(session, story, obj)] if story else []
+    return prompt_service.optimize(
+        session, kind, obj,
+        meta=req.meta, zh=req.zh, en=req.en, refs=refs,
+        basis="en" if req.basis == "en" else "zh",
+    )
 
 
 # ---------- 融合图 / 口型（v5.6：不依赖画布）----------
@@ -721,11 +751,11 @@ def shot_ref_candidates(shot_id: int, session: Session = Depends(get_session)) -
 
 @router.put("/shots/{shot_id}/refs")
 def save_shot_refs(shot_id: int, req: ShotRefsRequest, session: Session = Depends(get_session)) -> dict[str, Any]:
-    """保存镜头参考图；reset=true 或空列表恢复默认（角色图 + 场景图）。"""
-    if req.reset or req.asset_ids is None:
+    """保存镜头参考图；reset=true 恢复默认（角色图+场景图），空列表=显式清空（改走文生图）。"""
+    if req.reset:
         board_service.reset_shot_refs(session, shot_id)
     else:
-        board_service.save_shot_refs(session, shot_id, req.asset_ids)
+        board_service.save_shot_refs(session, shot_id, req.asset_ids or [])
     return _shot_dto(session, session.get(Shot, shot_id))
 
 
@@ -765,8 +795,7 @@ def draft_shot_prompt(
     refs = [it["label"] for it in board_service.effective_ref_items(session, story, shot)] if story else []
     return prompt_service.draft(
         session, "shot", shot,
-        mode="fusion" if req.mode == "fusion" else "single",
-        meta=req.meta, zh=req.zh, refs=refs,
+        zh=req.zh, refs=refs,
     )
 
 

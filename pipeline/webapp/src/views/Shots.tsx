@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
   api, srcOf,
-  type MainCandidates, type PromptMode, type RefCandidateCell, type RefCandidates, type Shot,
+  type MainCandidates, type RefCandidateCell, type RefCandidates, type Shot,
 } from '../api';
 import { Chip, Confirm, notify, useAutoReload, type ViewProps } from '../ui';
 
@@ -96,7 +96,7 @@ function RefPicker({ shot, onClose, onSaved }: { shot: Shot; onClose: () => void
     setErr('');
     try {
       await api.saveShotRefs(shot.id, reset ? { reset: true } : { asset_ids: sel });
-      notify(reset ? '已恢复默认参考图（角色图 + 场景图）' : `参考图已保存（${sel.length} 张）`);
+      notify(reset ? '已恢复默认参考图（角色图 + 场景图）' : sel.length ? `参考图已保存（${sel.length} 张）` : '已清空参考图：生成图将走文生图');
       onSaved();
       onClose();
     } catch (e) {
@@ -109,19 +109,19 @@ function RefPicker({ shot, onClose, onSaved }: { shot: Shot; onClose: () => void
     <Modal
       width={1000}
       title={`镜头 #${shot.sequence} 的参考图`}
-      sub={<span>宫格多选，顺序即融合顺序 · 已选 {sel.length} 张</span>}
+      sub={<span>宫格多选，顺序即提示词里的 image 1/2… · 已选 {sel.length} 张{sel.length === 0 ? '（= 文生图）' : ''}</span>}
       onClose={onClose}
       footer={(
         <>
-          <span className="dim small" title="参考图是生成主图与写融合提示词的依据；顺序会按图1/图2…传给模型">
-            参考图按添加顺序排列；融合提示词会按该顺序描述每张图的作用。
+          <span className="dim small" title="参考图是生成主图的依据；保存为空 = 文生图，生成时不带参考图">
+            参考图按添加顺序排列；一张不选直接确认 = 清空参考图，改走文生图。
           </span>
           <span style={{ flex: 1 }} />
           {cand?.customized && (
             <button className="ghost sm" disabled={busy} title="丢弃人工选择，回到默认的角色定妆图 + 场景空镜图" onClick={() => save(true)}>恢复默认</button>
           )}
           <button className="sm" onClick={onClose}>取消</button>
-          <button className="primary sm" disabled={busy || !cand} title="把勾选的图按顺序保存为本镜头的参考图" onClick={() => save(false)}>确认添加</button>
+          <button className="primary sm" disabled={busy || !cand} title={sel.length ? '把勾选的图按顺序保存为本镜头的参考图' : '一张不选直接确认 = 清空参考图，该镜头改为文生图'} onClick={() => save(false)}>确认添加</button>
         </>
       )}
     >
@@ -253,30 +253,50 @@ function MainPicker({ shot, onClose, onSaved }: { shot: Shot; onClose: () => voi
   );
 }
 
-/* ================= 提示词弹窗（单图 / 多图融合） ================= */
+/* ================= 提示词弹窗（一份提示词：有参考图=图生图，无=文生图） ================= */
 function PromptDialog({
-  shot, initialMode, onClose, onSaved, onEditRefs,
-}: { shot: Shot; initialMode: PromptMode; onClose: () => void; onSaved: () => void; onEditRefs: () => void }) {
+  shot, onClose, onSaved, onEditRefs,
+}: { shot: Shot; onClose: () => void; onSaved: () => void; onEditRefs: () => void }) {
   const p = shot.image_prompt || {};
-  const [mode, setMode] = useState<PromptMode>(initialMode);
-  const [meta, setMeta] = useState(p.meta || '');
   const [zh, setZh] = useState(p.zh || '');
   const [en, setEn] = useState(p.en || '');
   const [busy, setBusy] = useState(false);
-  const [aiBusy, setAiBusy] = useState<'' | 'write' | 'fusion'>('');
+  const [aiBusy, setAiBusy] = useState<'' | 'write' | 'optimize'>('');
+  // 用户最后编辑的是哪一栏：优化时以它为准，另一栏只作对照
+  const [basis, setBasis] = useState<'zh' | 'en'>('zh');
+  const [refs, setRefs] = useState(shot.refs_effective || []);
+  const [refBusy, setRefBusy] = useState(false);
+  const [genGate, setGenGate] = useState(false);
+  const [useTr, setUseTr] = useState(true);
   const [err, setErr] = useState('');
 
-  const refs = shot.refs_effective || [];
+  const zhDirty = zh.trim() !== (p.zh || '').trim();
 
-  async function ai(kind: 'write' | 'fusion') {
-    setAiBusy(kind);
+  useEffect(() => { setRefs(shot.refs_effective || []); }, [shot.refs_effective]);
+
+  async function removeRef(assetId: number) {
+    const rest = refs.filter((it) => it.asset_id !== assetId);
+    setRefBusy(true);
     setErr('');
     try {
-      const d = await api.promptDraft(shot.id, { mode: kind === 'fusion' ? 'fusion' : mode, meta, zh: kind === 'fusion' ? zh : undefined });
-      if (d.meta) setMeta((cur) => (cur.trim() ? cur : d.meta || ''));
+      await api.saveShotRefs(shot.id, { asset_ids: rest.map((it) => it.asset_id) });
+      setRefs(rest);
+      onSaved();
+      notify(rest.length ? '参考图已删除' : '参考图已清空：保存生图时将走文生图');
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    }
+    setRefBusy(false);
+  }
+
+  async function ai() {
+    setAiBusy('write');
+    setErr('');
+    try {
+      const d = await api.promptDraft(shot.id, {});
       if (d.zh) setZh(d.zh);
       if (d.en) setEn(d.en);
-      if (kind === 'fusion') setMode('fusion');
+      setBasis('zh');
       notify('草稿已填入输入框（未保存、不会自动生成图）');
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
@@ -284,33 +304,64 @@ function PromptDialog({
     setAiBusy('');
   }
 
-  async function save(next: 'save' | 'translate' | 'gen') {
-    if (next === 'translate' && !zh.trim()) { setErr('中文提示词为空，无法翻译'); return; }
-    if (next === 'gen' && !en.trim()) { setErr('英文提示词为空：先「保存并翻译」或手写英文'); return; }
+  async function optimize() {
+    setAiBusy('optimize');
+    setErr('');
+    try {
+      const d = await api.optimizePrompt('shot', shot.id, { zh, en, basis });
+      if (d.zh) setZh(d.zh);
+      if (d.en) setEn(d.en);
+      notify('优化稿已填入输入框（未保存、不会自动生成图）');
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    }
+    setAiBusy('');
+  }
+
+  async function doSave(next: 'save' | 'translate' | 'gen', useTranslate = false) {
     setBusy(true);
     setErr('');
     try {
-      if (next === 'translate') {
-        const r = await api.translatePrompt('shot', shot.id, { meta, zh, mode });
+      if (next === 'translate' || (next === 'gen' && useTranslate)) {
+        const r = await api.translatePrompt('shot', shot.id, { zh });
         if (r.en) setEn(r.en);
-        notify('已翻译并保存（英文提示词已回填）');
-        onSaved();
-        setBusy(false);
+        if (next === 'translate') {
+          notify('已翻译并保存（英文提示词已回填）');
+          onSaved();
+          setBusy(false);
+          return;
+        }
+        await api.regenShot(shot.id);
+        notify('已按翻译后的英文保存，生成图已排队');
       } else {
-        await api.savePrompt('shot', shot.id, { meta, zh, en, mode });
+        await api.savePrompt('shot', shot.id, { zh, en });
         if (next === 'gen') {
           await api.regenShot(shot.id);
           notify('提示词已保存，生成图已排队');
         } else {
           notify('提示词已保存');
         }
-        onSaved();
-        onClose();
       }
+      onSaved();
+      onClose();
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
       setBusy(false);
     }
+  }
+
+  function save(next: 'save' | 'translate' | 'gen') {
+    if (next === 'translate' && !zh.trim()) { setErr('中文提示词为空，无法翻译'); return; }
+    if (next === 'gen') {
+      if (!zh.trim() && !en.trim()) { setErr('中文和英文提示词都为空，先写点内容'); return; }
+      if (zhDirty && zh.trim()) {
+        setUseTr(true);
+        setGenGate(true);
+        return;
+      }
+      if (!en.trim()) { setErr('英文提示词为空：先「保存并翻译」或手写英文'); return; }
+    }
+    doSave(next);
   }
 
   const field = (label: string, hint: string, value: string, set: (v: string) => void, rows: number, ph: string, minH: number) => (
@@ -328,59 +379,107 @@ function PromptDialog({
   );
 
   return (
-    <Modal
-      width={920}
-      title={(
-        <span className="row" style={{ gap: 8 }}>
-          镜头 #{shot.sequence} 的提示词
-          {shot.needs_talking && <Chip kind="ok" title="说话镜头">说话</Chip>}
-          <span className="dim small" style={{ fontWeight: 400 }}>{shot.characters.map((c) => c).join('、')}</span>
-        </span>
-      )}
-      sub={<Tip text={shot.dialogue || ''} className="clip dim small">{shot.dialogue ? `“${shot.dialogue}”` : '无台词'}</Tip>}
-      onClose={onClose}
-      footer={(
-        <>
-          <span className="dim small">只保存文本，不会自动生成图</span>
+    <>
+      <Modal
+        width={920}
+        title={(
+          <span className="row" style={{ gap: 8 }}>
+            镜头 #{shot.sequence} 的提示词
+            {shot.needs_talking && <Chip kind="ok" title="说话镜头">说话</Chip>}
+            <span className="dim small" style={{ fontWeight: 400 }}>{shot.characters.map((c) => c).join('、')}</span>
+          </span>
+        )}
+        sub={<Tip text={shot.dialogue || ''} className="clip dim small">{shot.dialogue ? `“${shot.dialogue}”` : '无台词'}</Tip>}
+        onClose={onClose}
+        footer={(
+          <>
+            <span className="dim small">只保存文本，不会自动生成图</span>
+            <span style={{ flex: 1 }} />
+            <button className="sm" disabled={busy} title="只保存中英提示词" onClick={() => save('save')}>💾 保存提示词</button>
+            <button className="sm" disabled={busy || !zh.trim()} title={zh.trim() ? '把中文翻译成英文并保存中英两层' : '中文提示词为空，无法翻译'} onClick={() => save('translate')}>🌐 保存并翻译</button>
+            <button className="primary sm" disabled={busy || !en.trim()} title={en.trim() ? '保存提示词并排队生成一版新图' : '英文提示词为空：先翻译或手写'} onClick={() => save('gen')}>🖼 保存并生成图</button>
+          </>
+        )}
+      >
+        <div className="vm-tabs">
+          <Chip
+            kind={refs.length ? 'run' : ''}
+            title={refs.length
+              ? '图生图：生成时带上参考图，提示词按 image 1 / image 2… 描述每张图的作用'
+              : '文生图：没有参考图，生成时按纯文字描述，提示词里不要写 image 1/2'}
+          >{refs.length ? `图生图 · ${refs.length} 张参考图` : '文生图'}</Chip>
           <span style={{ flex: 1 }} />
-          <button className="sm" disabled={busy} title="只保存三层提示词与当前 tab 模式" onClick={() => save('save')}>💾 保存提示词</button>
-          <button className="sm" disabled={busy || !zh.trim()} title={zh.trim() ? '把中文翻译成英文并保存中英两层' : '中文提示词为空，无法翻译'} onClick={() => save('translate')}>🌐 保存并翻译</button>
-          <button className="primary sm" disabled={busy || !en.trim()} title={en.trim() ? '保存提示词并排队生成一版新图' : '英文提示词为空：先翻译或手写'} onClick={() => save('gen')}>🖼 保存并生成图</button>
-        </>
-      )}
-    >
-      <div className="vm-tabs">
-        <button className={`sm ${mode === 'single' ? 'on' : ''}`} title="基于一张参考图（通常为角色定妆图）写提示词" onClick={() => setMode('single')}>单图提示词</button>
-        <button className={`sm ${mode === 'fusion' ? 'on' : ''}`} title="按参考图顺序融合多张图（角色 + 场景 + 其他分镜）" onClick={() => setMode('fusion')}>多图融合提示词</button>
-        <span style={{ flex: 1 }} />
-        <button className="ghost sm" title="打开参考图弹窗，选择本镜头用作生成依据的图" onClick={onEditRefs}>编辑参考图…</button>
-      </div>
-      {mode === 'fusion' && (
-        <div className="refseq" title="融合顺序 = 参考图顺序；提示词里按图1/图2…描述每张图的作用">
-          <span className="dim small">参考图顺序</span>
+          <button className="ghost sm" title="打开参考图弹窗，选择本镜头用作生成依据的图；删除全部参考图即改为文生图" onClick={onEditRefs}>编辑参考图…</button>
+        </div>
+        <div className="refseq" title="参考图按顺序对应提示词里的 image 1 / image 2…；点缩略图右上角 ✕ 删除该参考图">
+          <span className="dim small">{refs.length ? '参考图顺序' : '无参考图'}</span>
           {refs.map((it, i) => (
             <span key={it.asset_id} className="refseq-item" title={`${KIND_CN[it.kind]}：${it.label}`}>
-              <Thumb url={srcOf(it)} kind={it.kind} alt={it.label} badge={String(i + 1)} />
+              <span className="refwrap">
+                <Thumb url={srcOf(it)} kind={it.kind} alt={it.label} badge={String(i + 1)} />
+                <button className="refx" disabled={refBusy} title="删除这张参考图（全部删除=文生图）" onClick={() => removeRef(it.asset_id)}>✕</button>
+              </span>
               <em>{it.label}</em>
             </span>
           ))}
-          {refs.length === 0 && <span className="dim small">还没有参考图，先「编辑参考图…」</span>}
+          {refs.length === 0 && <span className="dim small">没有参考图：按纯文字生成，提示词里不要写 image 1/2</span>}
+        </div>
+        <div className="ai-row">
+          <button className="sm" disabled={!!aiBusy || busy} title="让 AI 按镜头事实写一版草稿（有参考图按图生图、没有按文生图），只填输入框，不保存不生成图" onClick={ai}>
+            {aiBusy === 'write' ? '⏳ 正在写…' : '🪄 AI 写提示词'}
+          </button>
+          <button
+            className="sm"
+            disabled={!!aiBusy || busy || (!zh.trim() && !en.trim())}
+            title={zh.trim() || en.trim()
+              ? '以你最后编辑的那一栏为底稿，按参考图有无（图生图/文生图）与画面硬约束优化提示词（只填输入框，不保存不生成图）'
+              : '中英提示词都为空，先写点内容或点「AI 写提示词」再优化'}
+            onClick={optimize}
+          >
+            {aiBusy === 'optimize' ? '⏳ 正在优化…' : '✨ AI 优化当前提示词'}
+          </button>
+          <span className="dim small">AI 辅助只填输入框，需人工确认后保存</span>
+        </div>
+        {err && <div className="err-text small">{err}</div>}
+        {field('中文提示词', '人工审阅版；AI 优化以你最后改的那栏为准', zh, (v) => { setZh(v); setBasis('zh'); }, 3, '中文画面描述', 76)}
+        {field('英文提示词（实际生图）', '真正喂给 flux 的英文提示词；手动改这里后，AI 优化以此为准', en, (v) => { setEn(v); setBasis('en'); }, 4, 'English prompt used by flux', 96)}
+      </Modal>
+      {genGate && (
+        <div className="modal-mask" style={{ zIndex: 80 }} onMouseDown={(e) => { if (e.target === e.currentTarget) setGenGate(false); }}>
+          <div className="smodal" style={{ width: 560 }}>
+            <div className="sm-head">
+              <div className="sm-title"><b>中文提示词已修改</b><span className="dim small">保存并生成图前确认</span></div>
+              <button className="ghost sm" title="取消本次操作" onClick={() => setGenGate(false)}>✕</button>
+            </div>
+            <div className="sm-body">
+              <label className="row" style={{ gap: 8, alignItems: 'center', cursor: 'pointer' }}
+                title="勾选：先用大模型把修改后的中文翻译成英文再生图；不勾选：直接用当前英文提示词生图">
+                <input type="checkbox" checked={useTr} onChange={(e) => setUseTr(e.target.checked)} />
+                <span>使用翻译后的英文提示词（按修改后的中文重新翻译）</span>
+              </label>
+              <div className="dim small">
+                {useTr
+                  ? '先调大模型翻译中文并回填英文，再保存并排队生成图。'
+                  : en.trim()
+                    ? '不翻译：直接保存当前英文提示词并生图。'
+                    : '不翻译且英文为空：无法生图，请勾选翻译或取消后手写英文。'}
+              </div>
+            </div>
+            <div className="sm-foot">
+              <span className="dim small">取消 = 本次不保存、不生图</span>
+              <span style={{ flex: 1 }} />
+              <button className="sm" onClick={() => setGenGate(false)}>取消</button>
+              <button
+                className="primary sm"
+                disabled={busy || (!useTr && !en.trim())}
+                title={(!useTr && !en.trim()) ? '英文提示词为空：勾选使用翻译，或取消后手写英文' : '按勾选状态保存并排队生成图'}
+                onClick={() => { setGenGate(false); doSave('gen', useTr); }}
+              >确定</button>
+            </div>
+          </div>
         </div>
       )}
-      <div className="ai-row">
-        <button className="sm" disabled={!!aiBusy || busy} title="让 AI 按角色/场景/参考图写一版草稿，只填输入框，不保存不生成图" onClick={() => ai('write')}>
-          {aiBusy === 'write' ? '⏳ 正在写…' : '🪄 AI 写提示词'}
-        </button>
-        <button className="sm" disabled={!!aiBusy || busy} title="让 AI 按参考图顺序融合重写一版草稿（只填输入框，不保存不生成图）" onClick={() => ai('fusion')}>
-          {aiBusy === 'fusion' ? '⏳ 正在融合…' : '🧩 AI 融合重写'}
-        </button>
-        <span className="dim small">AI 辅助只填输入框，需人工确认后保存</span>
-      </div>
-      {err && <div className="err-text small">{err}</div>}
-      {field('元提示词', '写提示词的补充要求（AI 生成时参考，不直接喂图）', meta, setMeta, 2, '例如：背景更简洁 / 人物再靠近镜头一点', 54)}
-      {field('中文提示词', '人工审阅版；「保存并翻译」会把它翻成英文', zh, setZh, 3, '中文画面描述', 76)}
-      {field('英文提示词（实际生图）', '真正喂给 flux 的英文提示词', en, setEn, 4, 'English prompt used by flux', 96)}
-    </Modal>
+    </>
   );
 }
 
@@ -403,9 +502,16 @@ export default function Shots({ data, run, reload }: ViewProps) {
   const [refId, setRefId] = useState<number | null>(null);
   const [mainId, setMainId] = useState<number | null>(null);
   const [promptId, setPromptId] = useState<number | null>(null);
-  const [promptMode, setPromptMode] = useState<PromptMode>('single');
   const [composeBusy, setComposeBusy] = useState(false);
   const [composeGate, setComposeGate] = useState<string[] | null>(null);
+  const [play, setPlay] = useState<{ seq: number; url: string } | null>(null);
+
+  useEffect(() => {
+    if (!play) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setPlay(null); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [play]);
 
   const charName = useMemo(
     () => Object.fromEntries(data.characters.map((c) => [c.char_id, c.name || c.char_id])),
@@ -453,6 +559,7 @@ export default function Shots({ data, run, reload }: ViewProps) {
   }
 
   const genImage = (s: Shot) => act(() => api.regenShot(s.id), '生成图已排队（worker 串行执行）');
+  const cancelGen = (jobId: number) => act(() => api.cancelJob(jobId), '已取消排队中的生成图');
   const dub = (s: Shot) => act(() => api.regenAudio(s.id), '配音合成已排队');
   const talk = async (s: Shot) => {
     if (busy) return;
@@ -477,7 +584,15 @@ export default function Shots({ data, run, reload }: ViewProps) {
   };
   const skipTalk = (s: Shot) => s.talk_task && act(() => api.skipTask(s.talk_task!.task_no, '人工跳过'), '已跳过说话视频（成片用静帧兜底）');
   const abandon = (s: Shot) => act(() => api.abandonShot(s.id, !s.abandoned), s.abandoned ? '已恢复制作' : '已放弃制作（不参与配音/说话视频/成片）');
-  const openPrompt = (s: Shot, mode: PromptMode) => { setPromptId(s.id); setPromptMode(mode); };
+  const openPrompt = (s: Shot) => setPromptId(s.id);
+  const removeRef = async (s: Shot, assetId: number) => {
+    const rest = s.refs_effective.filter((it) => it.asset_id !== assetId).map((it) => it.asset_id);
+    const r = await run(
+      () => api.saveShotRefs(s.id, { asset_ids: rest }),
+      rest.length ? '参考图已删除' : '参考图已清空：该镜头改为文生图',
+    );
+    if (r) reload();
+  };
 
   async function doCompose() {
     if (composeBusy) return;
@@ -495,12 +610,18 @@ export default function Shots({ data, run, reload }: ViewProps) {
   const talkChip = (s: Shot) => {
     const t = s.talk_task;
     const st = t?.status;
-    if (st === 'DONE') return <Chip kind="ok" title="数字人说话视频已回流成片">说话视频·成片</Chip>;
+    const clipUrl = s.clip_asset ? srcOf(s.clip_asset) : null;
+    const doneChip = (url: string | null | undefined, title: string) => (
+      url
+        ? <button className="tag ok" title={`${title}（点击弹窗播放，地址已存云盘）`} onClick={() => setPlay({ seq: s.sequence, url })}>说话视频·成片 ▶</button>
+        : <Chip kind="ok" title={title}>说话视频·成片</Chip>
+    );
+    if (st === 'DONE') return doneChip(t?.video?.url, '数字人说话视频已回流成片');
     if (st === 'RENDERING') return <Chip kind="run" title="数字人正在制作">说话视频·进行中</Chip>;
     if (st === 'PENDING') return <Chip kind="warn" title="已推送数字人，等待工作台确认裁剪">说话视频·待确认</Chip>;
     if (st === 'FAILED') return <Chip kind="err" title={t?.error || '数字人侧失败'}>说话视频·失败</Chip>;
     if (st === 'SKIPPED') return <Chip kind="warn" title="已人工跳过，成片用静帧兜底">说话视频·已跳过</Chip>;
-    if (s.clip_asset) return <Chip kind="ok" title="已有成片">说话视频·成片</Chip>;
+    if (s.clip_asset) return doneChip(clipUrl, '已有成片');
     return <Chip title="还没有合成说话视频">未合成</Chip>;
   };
 
@@ -582,6 +703,10 @@ export default function Shots({ data, run, reload }: ViewProps) {
             : !s.fusion_asset ? '先设主图，才能合成说话视频' : '';
           const t = s.talk_task;
           const talkHasData = !!(t && ['PENDING', 'RENDERING', 'DONE'].includes(t.status));
+          const genJob = data.jobs.find(
+            (j) => j.kind === 'BOARD_ONE' && j.ref_id === String(s.id)
+              && (j.status === 'QUEUED' || j.status === 'RUNNING'),
+          );
           return (
             <div key={s.id} className={`shot-row ${s.abandoned ? 'off' : ''}`}>
               <span className="c-seq">
@@ -642,16 +767,23 @@ export default function Shots({ data, run, reload }: ViewProps) {
 
               <span className="c-refs">
                 {s.refs_effective.slice(0, 3).map((it) => (
-                  <Thumb
-                    key={it.asset_id}
-                    url={srcOf(it)}
-                    kind={it.kind}
-                    alt={`${KIND_CN[it.kind]}：${it.label}`}
-                    badge={it.kind === 'shot' ? (it.label.match(/#(\d+)/) || [])[0] : undefined}
-                  />
+                  <span key={it.asset_id} className="refwrap">
+                    <Thumb
+                      url={srcOf(it)}
+                      kind={it.kind}
+                      alt={`${KIND_CN[it.kind]}：${it.label}`}
+                      badge={it.kind === 'shot' ? (it.label.match(/#(\d+)/) || [])[0] : undefined}
+                    />
+                    <button
+                      className="refx"
+                      disabled={busy}
+                      title="删除这张参考图（全部删除=文生图）"
+                      onClick={() => removeRef(s, it.asset_id)}
+                    >✕</button>
+                  </span>
                 ))}
-                <span className="cnt" title={`参考图共 ${s.refs_effective.length} 张`}>共{s.refs_effective.length}</span>
-                <button className="addref" title="添加参考图：角色图 / 场景图 / 其他分镜图（多选，顺序即融合顺序）" onClick={() => setRefId(s.id)}>＋添加</button>
+                <span className="cnt" title={`参考图共 ${s.refs_effective.length} 张${s.refs_effective.length ? '' : '（无参考图=文生图）'}`}>共{s.refs_effective.length}</span>
+                <button className="addref" title="添加参考图：角色图 / 场景图 / 其他分镜图（多选，顺序即提示词 image 1/2…）" onClick={() => setRefId(s.id)}>＋添加</button>
               </span>
 
               <span className="c-main">
@@ -675,21 +807,40 @@ export default function Shots({ data, run, reload }: ViewProps) {
               <span className="c-prompt">
                 <Chip
                   kind={en ? 'run' : ''}
-                  title={en ? `已写${s.prompt_mode === 'fusion' ? '多图融合' : '单图'}英文提示词` : '还没有英文提示词；生成图前必须先写'}
-                >{(s.prompt_mode === 'fusion' ? '融合' : '单图')}·{en ? '已写' : '未写'}</Chip>
+                  title={en
+                    ? `已写英文提示词（参考图 ${s.refs_effective.length} 张：${s.refs_effective.length ? '图生图' : '文生图'}）`
+                    : '还没有英文提示词；生成图前必须先写'}
+                >{s.refs_effective.length ? '图生图' : '文生图'}·{en ? '已写' : '未写'}</Chip>
                 <span className="btns">
-                  <button className="sm" title="编写单图提示词（基于一张参考图）" onClick={() => openPrompt(s, 'single')}>单图</button>
-                  <button className="sm" title="编写多图融合提示词（按参考图顺序融合）" onClick={() => openPrompt(s, 'fusion')}>融合</button>
+                  <button className="sm" title="编写提示词（一份；有参考图按图生图、无参考图按文生图）" onClick={() => openPrompt(s)}>提示词</button>
                 </span>
               </span>
 
               <span className="c-ops">
-                <button
-                  className="sm primary"
-                  disabled={busy || !!genBlocked}
-                  title={genBlocked || '按提示词与参考图生成该镜头新图（人工触发，生成后自动成为主图）'}
-                  onClick={() => genImage(s)}
-                >⟳ 生成图</button>
+                {genJob ? (
+                  <span className="row" style={{ gap: 4 }}>
+                    <button
+                      className="sm"
+                      disabled
+                      title={genJob.status === 'QUEUED' ? '已排入图片组队列，等待前一个任务完成' : '正在生成，无法取消；跑完会刷新为最新主图'}
+                    >{genJob.status === 'QUEUED' ? '已排队…' : '生成中…'}</button>
+                    {genJob.status === 'QUEUED' && (
+                      <button
+                        className="sm ghost"
+                        disabled={busy}
+                        title="从队列撤销这次生成图（已生成的版本与主图不受影响）"
+                        onClick={() => cancelGen(genJob.id)}
+                      >取消</button>
+                    )}
+                  </span>
+                ) : (
+                  <button
+                    className="sm primary"
+                    disabled={busy || !!genBlocked}
+                    title={genBlocked || '按提示词与参考图生成该镜头新图（人工触发，生成后自动成为主图）'}
+                    onClick={() => genImage(s)}
+                  >⟳ 生成图</button>
+                )}
                 <span className="line2">
                   {s.needs_talking && t && (t.status === 'DONE' || t.status === 'FAILED' || t.status === 'SKIPPED') && (
                     <button
@@ -726,7 +877,6 @@ export default function Shots({ data, run, reload }: ViewProps) {
       {promptShot && (
         <PromptDialog
           shot={promptShot}
-          initialMode={promptMode}
           onClose={() => setPromptId(null)}
           onSaved={reload}
           onEditRefs={() => setRefId(promptShot.id)}
@@ -739,6 +889,34 @@ export default function Shots({ data, run, reload }: ViewProps) {
           onClose={() => setRefId(null)}
           onSaved={reload}
         />
+      )}
+      {play && (
+        <Modal
+          title={`镜头 #${play.seq} · 说话视频成片`}
+          sub="数字人回流成片 · 播放源为云盘地址"
+          width={860}
+          onClose={() => setPlay(null)}
+          footer={(
+            <>
+              <span className="tiny dim mono" style={{ wordBreak: 'break-all' }}>{play.url}</span>
+              <span style={{ flex: 1 }} />
+              <button
+                className="sm ghost"
+                title="复制云盘地址"
+                onClick={() => navigator.clipboard?.writeText(play.url).then(() => notify('云盘地址已复制'))}
+              >📋 复制地址</button>
+              <button className="sm" title="在新窗口打开云盘原文件" onClick={() => window.open(play.url, '_blank')}>↗ 新窗口</button>
+            </>
+          )}
+        >
+          <video
+            src={play.url}
+            controls
+            autoPlay
+            playsInline
+            style={{ width: '100%', maxHeight: '70vh', background: '#000', borderRadius: 8 }}
+          />
+        </Modal>
       )}
     </section>
   );

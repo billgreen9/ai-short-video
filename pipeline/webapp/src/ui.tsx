@@ -39,6 +39,183 @@ export function Toaster() {
   );
 }
 
+/* ---------- 全局悬浮提示：鼠标移上带 title/data-tip 的元素即显示 ---------- */
+/* ---------- 小图悬停放大：悬停缩略图出放大浮层，点击浮层进灯箱大图 ---------- */
+const ZOOM_SEL = '.sthumb, .main-cell, .ref-cell, .mainimgwrap';
+
+function inside(a: Element, to: EventTarget | null): boolean {
+  if (!to) return false;
+  if (a === to) return true;
+  return to instanceof Node && a.contains(to);
+}
+
+export function HoverLayer() {
+  const [tip, setTip] = useState<{ text: string; left: number; top: number; below: boolean } | null>(null);
+  const [zoom, setZoom] = useState<{ src: string; alt: string; left: number; top: number; w: number; h: number } | null>(null);
+  const [lb, setLb] = useState<{ src: string; alt: string } | null>(null);
+  const tipTimer = useRef<number | undefined>(undefined);
+  const zoomTimer = useRef<number | undefined>(undefined);
+  const tipAnchor = useRef<Element | null>(null);
+  const zoomAnchor = useRef<Element | null>(null);
+  const titles = useRef(new WeakMap<Element, string>());
+  const overZoom = useRef(false);
+
+  useEffect(() => {
+    const restoreTitle = (a: Element | null) => {
+      if (!a) return;
+      const t = titles.current.get(a);
+      if (t && a.isConnected && !a.getAttribute('title')) a.setAttribute('title', t);
+    };
+    const hideTip = () => {
+      window.clearTimeout(tipTimer.current);
+      restoreTitle(tipAnchor.current);
+      tipAnchor.current = null;
+      setTip(null);
+    };
+    const hideZoom = (delay = 0) => {
+      window.clearTimeout(zoomTimer.current);
+      zoomAnchor.current = null;
+      if (delay > 0) {
+        zoomTimer.current = window.setTimeout(() => { if (!overZoom.current) setZoom(null); }, delay);
+      } else if (!overZoom.current) {
+        setZoom(null);
+      }
+    };
+
+    const onOver = (e: MouseEvent) => {
+      const t = e.target;
+      if (!(t instanceof Element) || t.closest('#hover-layer')) return;
+
+      // 1) 小图：悬停放大（title 提示让位给放大浮层）
+      let img: HTMLImageElement | null = null;
+      if (t.tagName === 'IMG') img = t as HTMLImageElement;
+      else {
+        const cell = t.closest('.sthumb, .main-cell, .ref-cell, .mainimgwrap');
+        img = (cell?.querySelector('img') as HTMLImageElement | null) || null;
+      }
+      if (img && (img.closest(ZOOM_SEL) || img.closest('.versions')) && (img.currentSrc || img.src)) {
+        const anchor = (img.closest('.versions') ? img : img.closest(ZOOM_SEL)) || img;
+        if (zoomAnchor.current === anchor) return;
+        hideTip();
+        window.clearTimeout(zoomTimer.current);
+        zoomAnchor.current = anchor;
+        zoomTimer.current = window.setTimeout(() => {
+          if (!img!.isConnected) return;
+          const r = img!.getBoundingClientRect();
+          const nw = img!.naturalWidth || r.width || 9;
+          const nh = img!.naturalHeight || r.height || 16;
+          const ratio = nw / nh;
+          let h = 360;
+          let w = h * ratio;
+          if (w > 460) { w = 460; h = w / ratio; }
+          if (w < 150) { w = 150; h = Math.min(420, w / ratio); }
+          const left = Math.min(Math.max(r.left + r.width / 2 - w / 2, 8), Math.max(8, window.innerWidth - w - 8));
+          const above = r.top - h - 8 >= 8;
+          const top = above ? r.top - h - 8 : Math.min(r.bottom + 8, Math.max(8, window.innerHeight - h - 8));
+          setZoom({ src: img!.currentSrc || img!.src, alt: img!.alt || '', left, top, w, h });
+        }, 180) as unknown as number;
+        return;
+      }
+
+      // 2) 文字提示
+      const a = t.closest('[data-tip], [title]') as HTMLElement | null;
+      if (!a) return;
+      const dataTip = a.getAttribute('data-tip');
+      const text = (dataTip || a.getAttribute('title') || '').trim();
+      if (!text) return;
+      if (tipAnchor.current === a) return;
+      window.clearTimeout(tipTimer.current);
+      restoreTitle(tipAnchor.current);
+      tipAnchor.current = a;
+      if (!dataTip) {
+        titles.current.set(a, text);
+        a.removeAttribute('title');
+      }
+      tipTimer.current = window.setTimeout(() => {
+        if (!a.isConnected) return;
+        const r = a.getBoundingClientRect();
+        const below = r.top < 96;
+        const left = Math.min(Math.max(r.left + r.width / 2, 170), Math.max(170, window.innerWidth - 170));
+        const top = below ? r.bottom + 8 : r.top - 8;
+        setTip({ text, left, top, below });
+      }, 150) as unknown as number;
+    };
+
+    const onOut = (e: MouseEvent) => {
+      const to = e.relatedTarget;
+      if (!to) { hideTip(); hideZoom(); return; }   // 指针离开窗口
+      const toEl = to instanceof Element ? to : null;
+      if (tipAnchor.current && !inside(tipAnchor.current, to)) hideTip();
+      // 移向放大浮层时保留，允许鼠标从缩略图挪到浮层上
+      if (zoomAnchor.current && !inside(zoomAnchor.current, to) && !toEl?.closest('.zoom-pop')) hideZoom(320);
+    };
+    const onLeaveDoc = (e: MouseEvent) => {
+      // capture 监听会收到所有子元素间移动的 mouseleave；只有 relatedTarget 为空才是真离开窗口
+      if (e.relatedTarget) return;
+      hideTip(); hideZoom();
+    };
+    const onScroll = () => { overZoom.current = false; hideTip(); hideZoom(); };
+    const onDown = (e: MouseEvent) => {
+      hideTip();
+      const t = e.target;
+      if (t instanceof Element && t.closest(`${ZOOM_SEL}, .versions`)) {
+        overZoom.current = false;
+        window.clearTimeout(zoomTimer.current);
+        zoomAnchor.current = null;
+        setZoom(null);
+      }
+    };
+    const onKey = (e: globalThis.KeyboardEvent) => { if (e.key === 'Escape') setLb(null); };
+
+    document.addEventListener('mouseover', onOver, true);
+    document.addEventListener('mouseout', onOut, true);
+    document.addEventListener('mouseleave', onLeaveDoc, true);
+    document.addEventListener('mousedown', onDown, true);
+    window.addEventListener('scroll', onScroll, true);
+    window.addEventListener('resize', onScroll);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mouseover', onOver, true);
+      document.removeEventListener('mouseout', onOut, true);
+      document.removeEventListener('mouseleave', onLeaveDoc, true);
+      document.removeEventListener('mousedown', onDown, true);
+      window.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('resize', onScroll);
+      window.removeEventListener('keydown', onKey);
+      window.clearTimeout(tipTimer.current);
+      window.clearTimeout(zoomTimer.current);
+      restoreTitle(tipAnchor.current);
+    };
+  }, []);
+
+  return (
+    <div id="hover-layer">
+      {tip && (
+        <div className={`hover-tip ${tip.below ? 'below' : ''}`} style={{ left: tip.left, top: tip.top }}>{tip.text}</div>
+      )}
+      {zoom && !lb && (
+        <div
+          className="zoom-pop"
+          style={{ left: zoom.left, top: zoom.top, width: zoom.w, height: zoom.h }}
+          onMouseEnter={() => { overZoom.current = true; window.clearTimeout(zoomTimer.current); }}
+          onMouseLeave={() => { overZoom.current = false; setZoom(null); }}
+          onClick={() => { overZoom.current = false; setZoom(null); setLb({ src: zoom.src, alt: zoom.alt }); }}
+        >
+          <img src={zoom.src} alt={zoom.alt} />
+          <span className="zoom-hint">点击看大图</span>
+        </div>
+      )}
+      {lb && (
+        <div className="lightbox" onClick={() => setLb(null)}>
+          <button className="lb-close" title="关闭（Esc / 点背景也可关）" onClick={(e) => { e.stopPropagation(); setLb(null); }}>✕</button>
+          <img src={lb.src} alt={lb.alt} onClick={(e) => e.stopPropagation()} />
+          {lb.alt && <div className="lb-cap">{lb.alt}</div>}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /* ---------- 状态标签 ---------- */
 export function Chip({ kind = '', className = '', children, title }: { kind?: string; className?: string; children: ReactNode; title?: string }) {
   return <span className={`tag ${kind} ${className}`} title={title}>{children}</span>;
@@ -81,13 +258,14 @@ export function Prompt({ label = '提示词', text }: { label?: string; text?: s
 
 /* ---------- 提示词三层编辑：元提示词 → 中/英 → 图片 ---------- */
 export function PromptEditor({
-  data, busy, onSave, onGenerate, onTranslate,
+  data, busy, onSave, onGenerate, onTranslate, onOptimize,
 }: {
   data: { meta?: string; zh?: string; en?: string };
   busy?: boolean;
   onSave: (patch: { meta: string; zh: string; en: string }) => void;
   onGenerate: (meta: string) => void;
   onTranslate: (payload: { meta: string; zh: string }) => void;
+  onOptimize?: (payload: { meta: string; zh: string; en: string }) => Promise<{ zh?: string; en?: string } | undefined>;
 }) {
   const meta0 = data.meta || '';
   const zh0 = data.zh || '';
@@ -95,8 +273,18 @@ export function PromptEditor({
   const [meta, setMeta] = useState(meta0);
   const [zh, setZh] = useState(zh0);
   const [en, setEn] = useState(en0);
+  const [optBusy, setOptBusy] = useState(false);
   useEffect(() => { setMeta(meta0); setZh(zh0); setEn(en0); }, [meta0, zh0, en0]);
   const dirty = meta !== meta0 || zh !== zh0 || en !== en0;
+
+  async function optimize() {
+    if (!onOptimize) return;
+    setOptBusy(true);
+    const r = await onOptimize({ meta, zh, en });
+    if (r?.zh) setZh(r.zh);
+    if (r?.en) setEn(r.en);
+    setOptBusy(false);
+  }
   const ta = (value: string, set: (v: string) => void, rows: number, placeholder: string) => (
     <textarea
       value={value}
@@ -134,6 +322,16 @@ export function PromptEditor({
           title={zh.trim() ? '把中文提示词翻译成英文，保存中英两栏（元提示词一起保存）' : '中文提示词为空，无法翻译'}
           onClick={() => onTranslate({ meta, zh })}
         >🌐 保存并翻译</button>
+        {onOptimize && (
+          <button
+            className="sm"
+            disabled={busy || optBusy || (!zh.trim() && !en.trim())}
+            title={zh.trim() || en.trim()
+              ? '按元提示词与角色/场景事实，让大模型优化当前中英提示词（只填输入框，需再点保存）'
+              : '中英提示词都为空，先「重新生成提示词」或手写再优化'}
+            onClick={optimize}
+          >{optBusy ? '⏳ 优化中…' : '✨ AI 优化'}</button>
+        )}
       </div>
     </div>
   );

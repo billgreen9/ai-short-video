@@ -152,18 +152,20 @@ echo "$!" > "$WORKER_PID_FILE"
 # --timeout-graceful-shutdown：SSE 是长连接，不设上限会让 --reload 卡在等待连接关闭
 UVICORN_ARGS=(--host 0.0.0.0 --port "$PORT" --timeout-graceful-shutdown 3)
 if [ "$HOT" = "1" ]; then
-  UVICORN_ARGS+=(--reload --reload-dir app)
+  UVICORN_ARGS+=(--reload --reload-dir app --reload-dir pipeline)
 fi
 
 echo "============================================"
-echo "  $PROJECT_NAME 启动中"
-echo "  访问地址: http://localhost:$PORT/editor/"
+echo "  $PROJECT_NAME 启动中（画布后端 + v5 管线 单端口合并）"
+echo "  站点首页: http://localhost:$PORT/"
+echo "  故事工作台: http://localhost:$PORT/studio/"
+echo "  画布编辑器: http://localhost:$PORT/editor/"
 echo "  监听端口: $PORT"
 echo "  热更新: $([ "$HOT" = "1" ] && echo '开（后端自动重载 / 前端自动重建）' || echo '关')"
 echo "  前端开发: cd editor && ./start.sh  (8011, HMR)"
 echo "============================================"
 
-env PORT="$PORT" python -m uvicorn app.main:app "${UVICORN_ARGS[@]}" >> "$SERVER_LOG" 2>&1 &
+env PORT="$PORT" python -m uvicorn merged_main:app "${UVICORN_ARGS[@]}" >> "$SERVER_LOG" 2>&1 &
 APP_PID=$!
 echo "$APP_PID" > "$PID_FILE"
 

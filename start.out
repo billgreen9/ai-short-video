@@ -9,23 +9,22 @@
 
 vite v5.4.21 building for production...
 transforming...
-✓ 73 modules transformed.
+✓ 77 modules transformed.
 rendering chunks...
 computing gzip size...
 ../static/editor/index.html                   0.41 kB │ gzip:   0.31 kB
-../static/editor/assets/index-VwO7ynKw.css   55.38 kB │ gzip:  10.33 kB
-../static/editor/assets/index-CqhYvf4F.js   406.96 kB │ gzip: 131.80 kB
-✓ built in 432ms
-[run] 停止已有服务 (PID 53942)
-./start.sh: line 106: 55623 Terminated: 15          ( cd editor && exec ./node_modules/.bin/vite build --watch --logLevel warn ) >> "$WATCH_LOG" 2>&1
-[run] 停止旧 worker (PID 53940)
+../static/editor/assets/index-C_AXl8rB.css   65.81 kB │ gzip:  12.05 kB
+../static/editor/assets/index-D1vNlHCH.js   437.83 kB │ gzip: 141.22 kB
+✓ built in 433ms
+[run] 停止旧 worker (PID 67231)
 [run] 启动执行 worker
 ============================================
-  ai-short-video 启动中
-  访问地址: http://localhost:8010/editor/
+  ai-short-video 启动中（画布后端 + v5 管线 单端口合并）
+  站点首页: http://localhost:8010/
+  故事工作台: http://localhost:8010/studio/
+  画布编辑器: http://localhost:8010/editor/
   监听端口: 8010
   热更新: 开（后端自动重载 / 前端自动重建）
   前端开发: cd editor && ./start.sh  (8011, HMR)
 ============================================
 [run] 日志: app.log / worker.log / vite-watch.log
-./start.sh: line 182: 55724 Killed: 9               env PORT="$PORT" python -m uvicorn app.main:app "${UVICORN_ARGS[@]}" >> "$SERVER_LOG" 2>&1

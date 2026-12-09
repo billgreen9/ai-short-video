@@ -332,12 +332,14 @@ export const api = {
   renderClips: (storyId: number) => post(`/stories/${storyId}/render`),
 
   /* ---- 提示词三层（元提示词 → 中/英 → 图片） ---- */
-  savePrompt: (kind: PromptKind, id: number, patch: PromptData & { mode?: PromptMode | string }) =>
+  savePrompt: (kind: PromptKind, id: number, patch: PromptData) =>
     put<PromptData>(`/${kind}s/${id}/prompt`, patch),
   genPrompt: (kind: PromptKind, id: number, meta?: string) =>
     post<PromptData>(`/${kind}s/${id}/prompt/generate`, { meta }),
-  translatePrompt: (kind: PromptKind, id: number, payload: { meta?: string; zh: string; mode?: PromptMode | string }) =>
+  translatePrompt: (kind: PromptKind, id: number, payload: { meta?: string; zh: string }) =>
     post<PromptData>(`/${kind}s/${id}/prompt/translate`, payload),
+  optimizePrompt: (kind: PromptKind, id: number, payload: { meta?: string; zh?: string; en?: string; basis?: 'zh' | 'en' }) =>
+    post<PromptData>(`/${kind}s/${id}/prompt/optimize`, payload),
 
   /* ---- 分镜生成（v5.7：单镜头 / 参考图 / 主图 / 放弃制作） ---- */
   saveShotRefs: (id: number, payload: { asset_ids?: number[]; reset?: boolean }) =>
@@ -346,9 +348,10 @@ export const api = {
   mainCandidates: (id: number) => call<MainCandidates>(`/shots/${id}/main-candidates`),
   setShotMain: (id: number, assetId: number) => post<Shot>(`/shots/${id}/main`, { asset_id: assetId }),
   abandonShot: (id: number, abandoned: boolean) => post<Shot>(`/shots/${id}/abandon`, { abandoned }),
-  promptDraft: (id: number, payload: { mode: PromptMode | string; meta?: string; zh?: string }) =>
-    post<PromptData & { mode?: string }>(`/shots/${id}/prompt/draft`, payload),
+  promptDraft: (id: number, payload: { zh?: string }) =>
+    post<PromptData>(`/shots/${id}/prompt/draft`, payload),
   compose: (storyId: number) => post<{ queued: Job[] }>(`/stories/${storyId}/compose`),
+  cancelJob: (jobId: number) => post<Job>(`/jobs/${jobId}/cancel`),
 
   /* ---- 融合图 / 口型（v5.6：不依赖画布） ---- */
   generateBoards: (storyId: number) =>

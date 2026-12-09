@@ -57,10 +57,14 @@ class ImageAdapter:
 
         log.info("生图服务未就绪，懒启动: %s", script_path)
         log_path = str(settings.media_root / f"{self.provider}_service.log")
+        # 不能继承主服务的 PORT：run.sh/start.sh 用 PORT 决定自己的端口并会杀掉占用者，
+        # 透传会把主服务当冲突进程杀掉（合并单端口后踩过坑）
+        env = {k: v for k, v in os.environ.items() if k != "PORT"}
         with open(log_path, "ab") as log_fh:
             subprocess.Popen(
                 ["/bin/bash", script],
                 cwd=home,
+                env=env,
                 stdout=log_fh,
                 stderr=subprocess.STDOUT,
                 start_new_session=True,

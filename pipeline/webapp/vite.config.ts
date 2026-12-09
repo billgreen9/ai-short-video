@@ -8,6 +8,6 @@ export default defineConfig({
   build: { outDir: '../app/studio', emptyOutDir: true },
   server: {
     port: 5175,
-    proxy: { '/api': 'http://127.0.0.1:8012', '/media': 'http://127.0.0.1:8012' },
+    proxy: { '/api': 'http://127.0.0.1:8010', '/media': 'http://127.0.0.1:8010' },
   },
 });

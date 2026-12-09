@@ -100,13 +100,9 @@ def effective_ref_items(session: Session, story: Story, shot: Shot) -> list[dict
 
 
 def save_shot_refs(session: Session, shot_pk: int, asset_ids: list[int]) -> dict:
-    """保存人工挑选的参考图（有序、去重）；空列表等同恢复默认。"""
+    """保存人工挑选的参考图（有序、去重）；空列表=显式清空（该镜头改走文生图）。"""
     shot = _shot(session, shot_pk)
     story = _story(session, shot.story_id)
-    if not asset_ids:
-        shot.reference_refs = {}
-        session.commit()
-        return {"shot_id": shot.shot_id, "customized": False, "items": []}
     seen: list[int] = []
     items: list[dict] = []
     for asset_id in asset_ids:
@@ -247,8 +243,6 @@ def generate_board(session: Session, shot_pk: int, note: str | None = None, forc
     story = _story(session, shot.story_id)
 
     refs = effective_ref_assets(session, story, shot)
-    if not refs:
-        raise InvalidOutput("参考图为空：先添加角色图 / 场景图 / 其他分镜图")
     ref_paths: list[str] = []
     ref_ids: list[int] = []
     labels: list[str] = []
@@ -258,8 +252,9 @@ def generate_board(session: Session, shot_pk: int, note: str | None = None, forc
             ref_paths.append(local)
             ref_ids.append(asset.id)
             labels.append(ref_kind_label(session, story, asset)[1])
-    if not ref_paths:
+    if refs and not ref_paths:
         raise InvalidOutput("参考图本地文件缺失，回角色图 / 场景图阶段重新生成")
+    # 参考图为空 = 文生图：直接把英文提示词交给 generations，不传参考图
 
     base_en = str((shot.image_prompt or {}).get("en") or "").strip()
     if not base_en:

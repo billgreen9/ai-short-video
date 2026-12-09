@@ -13,7 +13,7 @@ from typing import Any
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
-from ..common.errors import NotFound
+from ..common.errors import InvalidOutput, NotFound
 from ..common.stages import GROUP_IMAGE
 from ..db.models import Job
 
@@ -123,6 +123,23 @@ def cancel_story(session: Session, story_id: int) -> int:
     )
     session.commit()
     return res.rowcount or 0
+
+
+def cancel(session: Session, job_id: int) -> Job:
+    """取消排队中的任务；条件更新保证不会误取消刚被 worker 领走的任务。"""
+    job = get(session, job_id)
+    if job.status == CANCELED:
+        return job
+    res = session.execute(
+        update(Job)
+        .where(Job.id == job_id, Job.status == QUEUED)
+        .values(status=CANCELED, finished_at=datetime.now())
+    )
+    session.commit()
+    session.refresh(job)
+    if not res.rowcount:
+        raise InvalidOutput(f"任务状态为 {job.status}，只有排队中的任务可以取消")
+    return job
 
 
 def requeue_interrupted(session: Session) -> int:

@@ -57,6 +57,12 @@ export default function Assets({ data, skeleton, run, reload, viewing }: ViewPro
     setBusyId(null);
     if (r) reload();
   }
+  async function optimizePrompt(kind: PromptKind, id: number, payload: { meta: string; zh: string; en: string }) {
+    setBusyId(`p${kind}${id}`);
+    const r = await run(() => api.optimizePrompt(kind, id, payload), '优化稿已填入输入框（未保存，确认后点「保存提示词」）');
+    setBusyId(null);
+    return r ? { zh: r.zh, en: r.en } : undefined;
+  }
 
   const card = (
     key: string,
@@ -96,6 +102,7 @@ export default function Assets({ data, skeleton, run, reload, viewing }: ViewPro
         busy={busyId === `p${kind}${id}`}
         onGenerate={(meta) => genPrompt(kind, id, meta)}
         onTranslate={(payload) => translatePrompt(kind, id, payload)}
+        onOptimize={(payload) => optimizePrompt(kind, id, payload)}
         onSave={(patch) => {
           setBusyId(`p${kind}${id}`);
           run(() => api.savePrompt(kind, id, patch), '提示词已保存，点「重出」按新提示词生成')

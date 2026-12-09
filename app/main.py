@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import config, db
@@ -56,10 +56,7 @@ def health() -> dict:
     return {"ok": True, "port": config.PORT}
 
 
-@app.get("/")
-def root() -> RedirectResponse:
-    # 旧画布编辑器已下线，主页入口统一跳到 v5 站点首页（/studio/ 才是故事工作台）
-    return RedirectResponse(os.environ.get("STUDIO_HOME_URL", "http://127.0.0.1:8012/"))
+# 主页 `/` 由单端口合并入口（merged_main.py）交给 v5 站点；本应用只保画布后端与 /editor
 
 
 # 前端构建产物（npm run build 输出到 static/editor）

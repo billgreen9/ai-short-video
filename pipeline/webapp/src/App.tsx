@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type ComponentType } from 'react';
 import { api, ApiError, type QueueView, type Skeleton, type StageView, type Story } from './api';
-import { Chip, Confirm, Toaster, cn, notify, statusKind, useAutoReload, type RunFn, type ViewProps } from './ui';
+import { Chip, Confirm, HoverLayer, Toaster, cn, notify, statusKind, useAutoReload, type RunFn, type ViewProps } from './ui';
 import Home from './views/Home';
 import Entry from './views/Entry';
 import Script from './views/Script';
@@ -120,6 +120,7 @@ export default function App() {
     return (
       <>
         <Toaster />
+        <HoverLayer />
         <Home recent={recentStory} onEnter={enterWorkspace} />
       </>
     );
@@ -132,6 +133,7 @@ export default function App() {
   return (
     <div className="shell">
       <Toaster />
+      <HoverLayer />
       {forced && story?.next_stage && (
         <Confirm
           title="闸门还没过，确认要强行推进？"

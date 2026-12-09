@@ -176,7 +176,7 @@ class Settings:
     # ---- 动漫口型手工交接 ----
     # pipeline 只出任务包 + 收回调，不启 digital-human 的模型进程（互斥由人工把握）
     dh_base_url: str = "http://127.0.0.1:7860"
-    pipeline_base_url: str = "http://127.0.0.1:8012"
+    pipeline_base_url: str = "http://127.0.0.1:8010"
 
     # ---- 原画布（editor，主应用）----
     # 每个故事一张 sv_graph；生成/选版在原画布独立窗口完成，pipeline 只回流采用图
