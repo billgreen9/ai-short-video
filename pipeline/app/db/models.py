@@ -139,6 +139,8 @@ class Shot(Base):
     prompt_mode: Mapped[str] = mapped_column(String(16), default="single")
     # 融合图提示词三层：{meta(元提示词), zh(中文), en(实际生图)}，人工可逐层改
     image_prompt: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+    # 人工选的生成尺寸（WxH，16 的倍数）；空串=用全局 comp_size
+    gen_size: Mapped[str] = mapped_column(String(16), default="")
     need_multi_image: Mapped[bool] = mapped_column(default=False)
     needs_lipsync: Mapped[bool] = mapped_column(default=False)
     # 历史遗留列（v5.4 起裁剪下沉数字人，不再读写，保留只为兼容旧数据）
@@ -146,6 +148,8 @@ class Shot(Base):
     head_box: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
     mouth_box: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
     talk_task_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # 当前采用的分镜视频（CLIP asset）；空=取最新版本（兼容存量）
+    clip_asset_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     # PENDING / READY / REVIEW_FAILED / FAILED
     status: Mapped[str] = mapped_column(String(32), default="PENDING", index=True)
     current_asset_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)

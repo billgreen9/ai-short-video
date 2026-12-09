@@ -9,19 +9,54 @@
 from __future__ import annotations
 
 import logging
+import re
+import tempfile
+from pathlib import Path
 
 from sqlalchemy.orm import Session
 
 from ..adapters.image import ImageAdapter
+from ..adapters.media import MediaAdapter
+from ..adapters.upscale import UpscaleAdapter, png_file_size
 from ..common.errors import InvalidOutput, NotFound
 from ..config import settings
-from ..db.models import Asset, Shot, Story
+from ..db.models import Asset, Review, Shot, Story, TalkTask
+from ..tools.runner import ToolGroup
 from . import prompt_service, talk_service
-from .asset_service import _ensure_local, _generate_loop
+from .asset_service import (
+    _ensure_local,
+    _generate_loop,
+    _next_version,
+    _persist_candidate,
+    runner,
+    use_version,
+)
 
 log = logging.getLogger(__name__)
 
 REF_KINDS = ("character", "scene", "shot")
+
+# 超分输出长边上限：超过 4096 像素内存/耗时陡增，先拦下提示降比例或重出
+MAX_UPSCALE_OUTPUT_SIDE = 4096
+UPSCALE_SCALES = (2, 3, 4)
+# 框选裁剪的最小边长（输出像素），太小的框没有实用价值
+MIN_CROP_SIDE = 32
+
+_SIZE_RE = re.compile(r"^(\d{2,4})x(\d{2,4})$")
+
+
+def check_size(size: str) -> str:
+    """校验人工尺寸：WxH，128–2048，双方都须为 16 的倍数（生图服务限制）。"""
+    s = (size or "").strip().lower().replace("×", "x")
+    m = _SIZE_RE.match(s)
+    if not m:
+        raise InvalidOutput(f"尺寸格式应为 宽x高（例如 720x1280）: {size}")
+    w, h = int(m.group(1)), int(m.group(2))
+    if not (128 <= w <= 2048 and 128 <= h <= 2048):
+        raise InvalidOutput(f"宽高需在 128–2048 之间: {size}")
+    if w % 16 or h % 16:
+        raise InvalidOutput(f"宽高需为 16 的倍数（生图模型限制，例如 720x1280）: {size}")
+    return f"{w}x{h}"
 
 
 def _shot(session: Session, shot_pk: int) -> Shot:
@@ -235,12 +270,297 @@ def set_abandoned(session: Session, shot_pk: int, abandoned: bool) -> dict:
     return {"shot_id": shot.shot_id, "abandoned": shot.abandoned}
 
 
-def generate_board(session: Session, shot_pk: int, note: str | None = None, force: bool = True) -> dict:
-    """按当前参考图 + 英文提示词出这个镜头的新图；成功后自动成为主图。"""
+def delete_versions(session: Session, shot_pk: int, asset_ids: list[int]) -> dict:
+    """多选删除本镜头已生成的分镜图版本；被引用中的版本整体拒删（不做部分删除）。"""
+    shot = _shot(session, shot_pk)
+    story = _story(session, shot.story_id)
+    assets: list[Asset] = []
+    for asset_id in dict.fromkeys(asset_ids):
+        asset = session.get(Asset, asset_id)
+        if (
+            asset is None
+            or asset.story_id != story.id
+            or asset.asset_type != "BOARD"
+            or asset.ref_type != "shot"
+            or asset.ref_id != shot.shot_id
+        ):
+            raise InvalidOutput(f"只能删除本镜头已生成的分镜图: asset {asset_id}")
+        assets.append(asset)
+
+    blocked: list[str] = []
+    for asset in assets:
+        label = f"v{asset.version}"
+        main_owner = session.query(Shot).filter(
+            Shot.story_id == story.id, Shot.current_asset_id == asset.id
+        ).first()
+        if main_owner is not None:
+            blocked.append(f"{label} 是镜头 #{main_owner.sequence} 的当前主图")
+            continue
+        if session.query(TalkTask.id).filter(TalkTask.image_asset_id == asset.id).first():
+            blocked.append(f"{label} 正被说话视频任务引用")
+            continue
+        ref_shots = [
+            s for s in story.shots
+            if (s.reference_refs or {}).get("customized")
+            and any(
+                isinstance(it, dict) and int(it.get("asset_id") or 0) == asset.id
+                for it in (s.reference_refs or {}).get("items") or []
+            )
+        ]
+        if ref_shots:
+            seqs = "、".join(f"#{s.sequence}" for s in sorted(ref_shots, key=lambda x: x.sequence))
+            blocked.append(f"{label} 被镜头 {seqs} 的参考图引用")
+    if blocked:
+        raise InvalidOutput("以下版本不能删除：" + "；".join(blocked) + "。先切换主图或解除引用再删。")
+
+    for asset in assets:
+        session.query(Review).filter(Review.asset_id == asset.id).delete()
+        path = asset.file_path
+        session.delete(asset)
+        session.flush()
+        if path:
+            try:
+                local = Path(path).resolve()
+                local.relative_to(Path(settings.media_root).resolve())
+                local.unlink(missing_ok=True)
+            except ValueError:
+                pass  # 不在本地素材目录内（如云盘地址），只删数据库记录
+            except OSError:
+                log.warning("删除本地文件失败: %s", path)
+    session.commit()
+    return {"shot_id": shot.shot_id, "deleted": [a.id for a in assets]}
+
+
+def _check_upscale_src(session: Session, asset: Asset, scale: int) -> str:
+    if scale not in UPSCALE_SCALES:
+        raise InvalidOutput(f"超分比例只支持 {'/'.join(map(str, UPSCALE_SCALES))} 倍: {scale}")
+    src = _ensure_local(session, asset)
+    if not src:
+        raise InvalidOutput(f"v{asset.version} 本地文件缺失，无法超分")
+    dims = png_file_size(src)
+    if dims is None:
+        raise InvalidOutput(f"v{asset.version} 不是有效 PNG，无法超分")
+    if max(dims) * scale > MAX_UPSCALE_OUTPUT_SIDE:
+        raise InvalidOutput(
+            f"v{asset.version} 为 {dims[0]}×{dims[1]}，{scale} 倍后长边将超过 {MAX_UPSCALE_OUTPUT_SIDE}："
+            "建议降低比例，或用更大的生成尺寸重出"
+        )
+    return src
+
+
+def _upscale_new_version(session: Session, asset: Asset, scale: int):
+    """跑超分并落一个新版本（APPROVED，不动任何指针）；返回 (新资产, 结果)。"""
+    src = _check_upscale_src(session, asset, scale)
+    adapter = UpscaleAdapter()
+    runner.acquire_group(ToolGroup.IMAGE)
+    try:
+        result = adapter.upscale(src, scale)
+    finally:
+        runner.release_group(ToolGroup.IMAGE)
+
+    version = _next_version(session, asset.story_id, asset.asset_type, asset.ref_type, asset.ref_id)
+    new_asset = _persist_candidate(
+        session,
+        story_id=asset.story_id,
+        asset_type=asset.asset_type,
+        ref_type=asset.ref_type,
+        ref_id=asset.ref_id,
+        version=version,
+        image_bytes=result.data,
+        prompt=str(asset.prompt or ""),
+        repair_prompt=None,
+        model_name=f"upscale-{result.model}-x{scale}",
+        size=f"{result.width}x{result.height}",
+        source_asset_ids=[asset.id],
+    )
+    new_asset.review_status = "APPROVED"  # 超分不改变画面内容，无需再走审核
+    return new_asset, result
+
+
+def upscale_version(session: Session, shot_pk: int, asset_id: int, scale: int = 4) -> dict:
+    """对本镜头某个历史版本做整数倍超分：产出新版本并自动成为主图。"""
+    shot = _shot(session, shot_pk)
+    if shot.abandoned:
+        raise InvalidOutput(f"镜头 {shot.shot_id} 已放弃制作，先恢复制作再超分")
+    story = _story(session, shot.story_id)
+    asset = session.get(Asset, asset_id)
+    if (
+        asset is None
+        or asset.story_id != story.id
+        or asset.asset_type != "BOARD"
+        or asset.ref_type != "shot"
+        or asset.ref_id != shot.shot_id
+    ):
+        raise InvalidOutput(f"只能超分本镜头已生成的版本: asset {asset_id}")
+
+    new_asset, result = _upscale_new_version(session, asset, scale)
+    shot.current_asset_id = new_asset.id
+    shot.status = "READY"
+    session.commit()
+    return {
+        "shot_id": shot.shot_id,
+        "asset_id": new_asset.id,
+        "version": new_asset.version,
+        "from_version": asset.version,
+        "size": f"{result.width}x{result.height}",
+        "model": result.model,
+    }
+
+
+def upscale_asset(session: Session, asset_id: int, scale: int = 4) -> dict:
+    """参考图弹窗用：超分角色 / 场景 / 分镜图，形成新版本。
+
+    角色图 / 场景图超分后自动设为当前版本（否则参考图候选看不到新图）；
+    分镜图只新增版本，不改来源镜头的主图。
+    """
+    asset = session.get(Asset, asset_id)
+    if asset is None:
+        raise NotFound(f"资产不存在: {asset_id}")
+    if asset.asset_type not in ("CHARACTER", "SCENE", "BOARD"):
+        raise InvalidOutput("只支持角色图 / 场景图 / 分镜图超分")
+    story = _story(session, asset.story_id)
+    if asset.asset_type == "BOARD":
+        owner = _shot_by_business_id(story, asset.ref_id)
+        if owner is None:
+            raise InvalidOutput(f"分镜图归属镜头不存在: {asset.ref_id}")
+        if owner.abandoned:
+            raise InvalidOutput(f"镜头 #{owner.sequence} 已放弃制作，先恢复再超分")
+
+    new_asset, result = _upscale_new_version(session, asset, scale)
+    if asset.asset_type in ("CHARACTER", "SCENE"):
+        use_version(session, new_asset.id)  # 提交并把当前版本指到新图
+    else:
+        session.commit()
+    return {
+        "asset_id": new_asset.id,
+        "kind": asset.asset_type,
+        "version": new_asset.version,
+        "from_version": asset.version,
+        "size": f"{result.width}x{result.height}",
+        "model": result.model,
+    }
+
+
+def _crop_new_version(session: Session, asset: Asset, box: dict) -> tuple[Asset, int, int]:
+    """按框裁剪落一个新版本（APPROVED，人工框选意图明确）；返回 (新资产, 宽, 高)。"""
+    src = _ensure_local(session, asset)
+    if not src:
+        raise InvalidOutput(f"v{asset.version} 本地文件缺失，无法裁剪")
+    try:
+        x, y, w, h = (int(box["x"]), int(box["y"]), int(box["w"]), int(box["h"]))
+    except (KeyError, TypeError, ValueError):
+        raise InvalidOutput("裁剪框格式应为整数 x/y/w/h")
+
+    media = MediaAdapter()
+    img_w, img_h = media.probe_size(src)
+    # 防御性收敛到图内（前端已限制），越界不报错、直接贴边
+    x = max(0, min(x, img_w - 1))
+    y = max(0, min(y, img_h - 1))
+    w = min(w, img_w - x)
+    h = min(h, img_h - y)
+    if w < MIN_CROP_SIDE or h < MIN_CROP_SIDE:
+        raise InvalidOutput(
+            f"裁剪框太小：输出宽高至少 {MIN_CROP_SIDE}px（当前 {max(w, 0)}×{max(h, 0)}，原图 {img_w}×{img_h}）"
+        )
+
+    with tempfile.TemporaryDirectory() as tmp:
+        out = str(Path(tmp) / "crop.png")
+        media.crop_image(src, out, (x, y, w, h))
+        data = Path(out).read_bytes()
+
+    version = _next_version(session, asset.story_id, asset.asset_type, asset.ref_type, asset.ref_id)
+    new_asset = _persist_candidate(
+        session,
+        story_id=asset.story_id,
+        asset_type=asset.asset_type,
+        ref_type=asset.ref_type,
+        ref_id=asset.ref_id,
+        version=version,
+        image_bytes=data,
+        prompt=str(asset.prompt or ""),
+        repair_prompt=None,
+        model_name="crop",
+        size=f"{w}x{h}",
+        source_asset_ids=[asset.id],
+    )
+    new_asset.review_status = "APPROVED"  # 人工框选裁剪，无需再走模型审核
+    return new_asset, w, h
+
+
+def crop_version(session: Session, shot_pk: int, asset_id: int, box: dict) -> dict:
+    """对本镜头某个历史版本按框裁剪：产出新版本并自动成为主图。"""
+    shot = _shot(session, shot_pk)
+    if shot.abandoned:
+        raise InvalidOutput(f"镜头 {shot.shot_id} 已放弃制作，先恢复制作再裁剪")
+    story = _story(session, shot.story_id)
+    asset = session.get(Asset, asset_id)
+    if (
+        asset is None
+        or asset.story_id != story.id
+        or asset.asset_type != "BOARD"
+        or asset.ref_type != "shot"
+        or asset.ref_id != shot.shot_id
+    ):
+        raise InvalidOutput(f"只能裁剪本镜头已生成的版本: asset {asset_id}")
+
+    new_asset, w, h = _crop_new_version(session, asset, box)
+    shot.current_asset_id = new_asset.id
+    shot.status = "READY"
+    session.commit()
+    return {
+        "shot_id": shot.shot_id,
+        "asset_id": new_asset.id,
+        "version": new_asset.version,
+        "from_version": asset.version,
+        "size": f"{w}x{h}",
+    }
+
+
+def crop_asset(session: Session, asset_id: int, box: dict) -> dict:
+    """参考图弹窗用：裁剪角色 / 场景 / 分镜图，形成新版本。
+
+    角色图 / 场景图裁剪后自动设为当前版本（否则参考图候选看不到新图）；
+    分镜图只新增版本，不改来源镜头的主图。
+    """
+    asset = session.get(Asset, asset_id)
+    if asset is None:
+        raise NotFound(f"资产不存在: {asset_id}")
+    if asset.asset_type not in ("CHARACTER", "SCENE", "BOARD"):
+        raise InvalidOutput("只支持角色图 / 场景图 / 分镜图裁剪")
+    story = _story(session, asset.story_id)
+    if asset.asset_type == "BOARD":
+        owner = _shot_by_business_id(story, asset.ref_id)
+        if owner is None:
+            raise InvalidOutput(f"分镜图归属镜头不存在: {asset.ref_id}")
+        if owner.abandoned:
+            raise InvalidOutput(f"镜头 #{owner.sequence} 已放弃制作，先恢复再裁剪")
+
+    new_asset, w, h = _crop_new_version(session, asset, box)
+    if asset.asset_type in ("CHARACTER", "SCENE"):
+        use_version(session, new_asset.id)  # 提交并把当前版本指到新图
+    else:
+        session.commit()
+    return {
+        "asset_id": new_asset.id,
+        "kind": asset.asset_type,
+        "version": new_asset.version,
+        "from_version": asset.version,
+        "size": f"{w}x{h}",
+    }
+
+
+def generate_board(
+    session: Session, shot_pk: int, note: str | None = None, force: bool = True, size: str | None = None
+) -> dict:
+    """按当前参考图 + 英文提示词出这个镜头的新图；成功后自动成为主图。
+
+    尺寸优先级：本次入队快照 > 镜头已保存的 gen_size > 全局 comp_size。
+    """
     shot = _shot(session, shot_pk)
     if shot.abandoned:
         raise InvalidOutput(f"镜头 {shot.shot_id} 已放弃制作，先恢复制作再生成")
     story = _story(session, shot.story_id)
+    target_size = check_size(size) if size else ((shot.gen_size or "").strip() or settings.comp_size)
 
     refs = effective_ref_assets(session, story, shot)
     ref_paths: list[str] = []
@@ -264,7 +584,7 @@ def generate_board(session: Session, shot_pk: int, note: str | None = None, forc
     adapter = ImageAdapter()
 
     def render(prompt: str) -> bytes:
-        return adapter.edit_image(prompt, ref_paths, settings.comp_size)
+        return adapter.edit_image(prompt, ref_paths, target_size)
 
     context = "；".join(p for p in [
         "、".join(labels),
@@ -281,7 +601,7 @@ def generate_board(session: Session, shot_pk: int, note: str | None = None, forc
         ref_id=shot.shot_id,
         prompt_builder=lambda repair_notes: prompt_service.with_revision(base_en, base_notes + repair_notes),
         context=context,
-        size=settings.comp_size,
+        size=target_size,
         adapter=adapter,
         render=render,
         source_asset_ids=ref_ids,

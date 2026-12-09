@@ -62,6 +62,23 @@ class MediaAdapter:
         except ValueError as exc:
             raise ModelError(f"时长解析失败: {proc.stdout.strip()[:100]}") from exc
 
+    def probe_size(self, path: str) -> tuple[int, int]:
+        """探测图片像素宽高（通用 png/jpg，供框选裁剪换算）。"""
+        try:
+            proc = subprocess.run(
+                [settings.ffprobe_bin, "-v", "error", "-select_streams", "v:0",
+                 "-show_entries", "stream=width,height", "-of", "csv=p=0:s=x", path],
+                capture_output=True, text=True, timeout=30,
+            )
+            if proc.returncode != 0:
+                raise ModelError(f"ffprobe 尺寸探测失败: {proc.stderr[-200:]}")
+            w_s, h_s = proc.stdout.strip().split("x", 1)
+            return int(w_s), int(h_s)
+        except FileNotFoundError as exc:
+            raise ToolNotFound(f"ffprobe 不存在: {settings.ffprobe_bin}") from exc
+        except ValueError as exc:
+            raise ModelError(f"尺寸解析失败: {proc.stdout.strip()[:100]}") from exc
+
     # ---- Phase 7 最终渲染 ----
 
     @staticmethod

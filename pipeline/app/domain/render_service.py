@@ -99,7 +99,7 @@ def _render_one_shot(
         return {"shot_id": shot.shot_id, "status": "ABANDONED"}
 
     if not force:
-        existing = _latest_asset(session, story.id, "CLIP", "shot", shot.shot_id)
+        existing = talk_service.current_clip(session, shot)
         if existing and existing.review_status == "APPROVED":
             local = _local_or_download(session, existing)
             if local:
@@ -151,7 +151,7 @@ def _render_one_shot(
         log.warning("CLIP 上传 asset-store 失败，保留本地: %s", exc)
         clip_url = None
 
-    _persist_clip(
+    clip = _persist_clip(
         session,
         story_id=story.id,
         shot_id=shot.shot_id,
@@ -165,6 +165,7 @@ def _render_one_shot(
         },
         source_asset_ids=[image.id],
     )
+    shot.clip_asset_id = clip.id  # 新成片自动成为当前视频（跳过后静帧兜底同理）
     shot.status = "READY"
     return {"shot_id": shot.shot_id, "status": "READY", "clip": clip_path}
 

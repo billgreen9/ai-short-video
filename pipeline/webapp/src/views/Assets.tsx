@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { api, type Asset, type Character, type PromptKind, type Scene } from '../api';
+import { api, type Asset, type Character, type Job, type PromptKind, type Scene } from '../api';
 import { Chip, Media, Prompt, PromptEditor, Regen, ReviewBar, Versions, cn, statusKind } from '../ui';
 import type { ViewProps } from '../ui';
 import VoicePicker from '../components/VoicePicker';
@@ -26,6 +26,18 @@ export default function Assets({ data, skeleton, run, reload, viewing }: ViewPro
   const stage = viewing && ['ROLES', 'SCENES'].includes(viewing) ? viewing : data.story.stage;
   const showRoles = stage !== 'SCENES';
   const showScenes = stage !== 'ROLES';
+  const queuedImg = data.jobs.filter((j) => j.status === 'QUEUED' && ['CHARACTER', 'SCENE', 'CHARACTER_ONE', 'SCENE_ONE'].includes(j.kind));
+  const jobWho = (j: Job) => {
+    if (j.kind.startsWith('CHARACTER')) {
+      const c = data.characters.find((x) => String(x.id) === j.ref_id);
+      return c ? c.char_id : j.ref_id ? `#${j.ref_id}` : '全部角色';
+    }
+    const s = data.scenes.find((x) => String(x.id) === j.ref_id);
+    return s ? s.scene_id : j.ref_id ? `#${j.ref_id}` : '全部场景';
+  };
+  async function cancelQueued(jobId: number) {
+    if (await run(() => api.cancelJob(jobId), '已取消排队中的出图任务')) reload();
+  }
 
   async function review(a: Asset, passed: boolean, note: string) {
     setBusyId(`r${a.id}`);
@@ -131,8 +143,28 @@ export default function Assets({ data, skeleton, run, reload, viewing }: ViewPro
         <div className="hint">
           本机同一时刻只出一张图（{skeleton.sizes.character || '—'} 角色 / {skeleton.sizes.scene || '—'} 场景），多张会按队列串行。
           每一步都要人工点「通过」：先确认提示词（可改元提示词重新生成、也可直接改中英文），再点「重出」按新提示词生成；
-          退回时写的备注会进下一次提示词。
+          退回时写的备注会进下一次提示词。排队中的任务可在下方直接取消（执行中/已完成的不受影响）。
         </div>
+        {queuedImg.length > 0 && (
+          <div className="joblist" style={{ marginTop: 10 }}>
+            {queuedImg.map((j) => (
+              <div key={j.id} className="job">
+                <Chip kind="warn">排队中</Chip>
+                <span className="mono">{j.kind.startsWith('CHARACTER') ? '角色图' : '场景图'}</span>
+                <span className="who">{jobWho(j)}</span>
+                <span style={{ flex: 1 }} />
+                <button
+                  className="ghost"
+                  style={{ fontSize: 11, padding: '2px 8px' }}
+                  title="从队列撤销这次出图；已生成的版本不受影响"
+                  onClick={() => cancelQueued(j.id)}
+                >
+                  ✕ 取消
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {showRoles && (

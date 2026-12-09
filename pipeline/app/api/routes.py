@@ -41,12 +41,14 @@ _GROUPS = stages.JOB_GROUPS
 
 class RegenerateRequest(BaseModel):
     note: str | None = None
+    size: str | None = None
 
 
 class PromptSaveRequest(BaseModel):
     meta: str | None = None
     zh: str | None = None
     en: str | None = None
+    size: str | None = None
 
 
 class PromptGenRequest(BaseModel):
@@ -109,6 +111,35 @@ class MainImageRequest(BaseModel):
     asset_id: int
 
 
+class DeleteAssetsRequest(BaseModel):
+    asset_ids: list[int]
+
+
+class UpscaleRequest(BaseModel):
+    asset_id: int
+    scale: int = 4
+
+
+class UpscaleAssetRequest(BaseModel):
+    scale: int = 4
+
+
+class CropBox(BaseModel):
+    x: int
+    y: int
+    w: int
+    h: int
+
+
+class CropRequest(BaseModel):
+    asset_id: int
+    box: CropBox
+
+
+class CropAssetRequest(BaseModel):
+    box: CropBox
+
+
 class AbandonRequest(BaseModel):
     abandoned: bool = True
 
@@ -156,11 +187,6 @@ def _versions_dto(session: Session, story_id: int, asset_type: str, ref_type: st
 
 def _current_asset(session: Session, asset_id: int | None) -> Asset | None:
     return session.get(Asset, asset_id) if asset_id else None
-
-
-def _latest_asset(session: Session, story_id: int, asset_type: str, ref_id: str) -> Asset | None:
-    versions = asset_service.list_versions(session, story_id, asset_type, "shot", ref_id)
-    return versions[-1] if versions else None
 
 
 def _job_dto(job: Job) -> dict[str, Any]:
@@ -288,6 +314,7 @@ def _shot_dto(session: Session, s: Shot) -> dict[str, Any]:
         "abandoned": bool(s.abandoned),
         "prompt_mode": s.prompt_mode or "single",
         "image_prompt": prompt_service.view_data(session, "shot", s),
+        "gen_size": s.gen_size or "",
         "refs_effective": _shot_refs_effective(session, story, s) if story else [],
         "main_shared": _main_shared(session, story, s) if story else None,
         "fusion_asset": _asset_dto(session, _current_asset(session, s.current_asset_id)),
@@ -297,7 +324,7 @@ def _shot_dto(session: Session, s: Shot) -> dict[str, Any]:
         "audio_duration_sec": s.audio_duration_sec,
         "duration_sec": s.duration_sec,
         "estimated_duration": s.estimated_duration,
-        "clip_asset": _asset_dto(session, _latest_asset(session, s.story_id, "CLIP", s.shot_id)),
+        "clip_asset": _asset_dto(session, talk_service.current_clip(session, s)),
         "talk_task": talk_service.talk_view(session, task) if task else None,
     }
 
@@ -632,6 +659,8 @@ def save_prompt(
         raise InvalidOutput(f"未知提示词类型: {kind}")
     obj = _prompt_obj(session, kind, obj_id)
     data = prompt_service.save(session, kind, obj, meta=req.meta, zh=req.zh, en=req.en)
+    if kind == "shot" and req.size:
+        obj.gen_size = board_service.check_size(req.size)
     session.commit()
     return data
 
@@ -705,9 +734,12 @@ def regenerate_shot_image(
         raise InvalidOutput("镜头已放弃制作，先恢复制作再生成")
     if not str((shot.image_prompt or {}).get("en") or "").strip():
         raise InvalidOutput("这个镜头还没写英文提示词：先点「提示词」编写并保存，再生成图")
+    size = board_service.check_size(req.size) if req.size else ""
+    if size:
+        shot.gen_size = size
     job = job_service.enqueue(
         session, shot.story_id, "BOARD_ONE", group=stages.GROUP_IMAGE,
-        ref_type="shot", ref_id=str(shot.id), payload={"note": req.note}, manual=True,
+        ref_type="shot", ref_id=str(shot.id), payload={"note": req.note, "size": size or None}, manual=True,
     )
     return _enqueued([job])
 
@@ -732,11 +764,25 @@ def regenerate_shot_audio(shot_id: int, session: Session = Depends(get_session))
 
 # ---------- 分镜生成：参考图 / 主图 / 放弃制作 / 提示词草稿 ----------
 
+def _asset_dims(asset: Asset) -> dict[str, int]:
+    """资产生成尺寸（来自 model_params.size 的 WxH），供弹窗缩略图角标显示。"""
+    size = str((asset.model_params or {}).get("size") or "").lower()
+    try:
+        w, h = (int(v) for v in size.split("x", 1))
+    except (ValueError, TypeError):
+        return {}
+    return {"width": w, "height": h}
+
+
 def _enrich_asset(session: Session, asset_id: int) -> dict[str, Any] | None:
     asset = session.get(Asset, asset_id)
     if asset is None:
         return None
-    return {"url": asset_service.asset_image_url(asset), "media_url": talk_service._abs_media(asset.file_path)}
+    return {
+        "url": asset_service.asset_image_url(asset),
+        "media_url": talk_service._abs_media(asset.file_path),
+        **_asset_dims(asset),
+    }
 
 
 @router.get("/shots/{shot_id}/ref-candidates")
@@ -770,10 +816,56 @@ def shot_main_candidates(shot_id: int, session: Session = Depends(get_session)) 
     return data
 
 
+@router.get("/shots/{shot_id}/talk-videos")
+def shot_talk_videos(shot_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
+    """镜头说话视频历史：全部成片版本（新→旧）+ 当前采用标记。"""
+    return talk_service.list_shot_videos(session, shot_id)
+
+
+@router.post("/shots/{shot_id}/talk-videos/adopt")
+def adopt_talk_video(
+    shot_id: int, req: MainImageRequest, session: Session = Depends(get_session)
+) -> dict[str, Any]:
+    """把历史成片设为该镜头采用的分镜视频（合成导出按它取片）。"""
+    return talk_service.adopt_video(session, shot_id, req.asset_id)
+
+
+@router.post("/shots/{shot_id}/talk-videos/delete")
+def delete_talk_videos(
+    shot_id: int, req: DeleteAssetsRequest, session: Session = Depends(get_session)
+) -> dict[str, Any]:
+    """删除历史成片（当前采用的版本拒删，需先切换）。"""
+    return talk_service.delete_videos(session, shot_id, req.asset_ids)
+
+
 @router.post("/shots/{shot_id}/main")
 def set_shot_main(shot_id: int, req: MainImageRequest, session: Session = Depends(get_session)) -> dict[str, Any]:
     board_service.set_main_image(session, shot_id, req.asset_id)
     return _shot_dto(session, session.get(Shot, shot_id))
+
+
+@router.post("/shots/{shot_id}/versions/delete")
+def delete_shot_versions(
+    shot_id: int, req: DeleteAssetsRequest, session: Session = Depends(get_session)
+) -> dict[str, Any]:
+    """多选删除本镜头已生成的分镜图版本；仍被主图 / 说话视频 / 参考图引用的整体拒删。"""
+    return board_service.delete_versions(session, shot_id, req.asset_ids)
+
+
+@router.post("/shots/{shot_id}/versions/upscale")
+def upscale_shot_version(
+    shot_id: int, req: UpscaleRequest, session: Session = Depends(get_session)
+) -> dict[str, Any]:
+    """对所选版本做整数倍超分（本机 Real-ESRGAN），产出新版本并自动成为主图。"""
+    return board_service.upscale_version(session, shot_id, req.asset_id, req.scale)
+
+
+@router.post("/shots/{shot_id}/versions/crop")
+def crop_shot_version(
+    shot_id: int, req: CropRequest, session: Session = Depends(get_session)
+) -> dict[str, Any]:
+    """对所选版本按框裁剪（x/y/w/h 为源图像素），产出新版本并自动成为主图。"""
+    return board_service.crop_version(session, shot_id, req.asset_id, req.box.model_dump())
 
 
 @router.post("/shots/{shot_id}/abandon")
@@ -831,6 +923,22 @@ def use_asset_version(asset_id: int, session: Session = Depends(get_session)) ->
     asset = asset_service.use_version(session, asset_id)
     stage_service.refresh(session, asset.story_id)
     return {"asset_id": asset.id, "version": asset.version, "review_status": asset.review_status}
+
+
+@router.post("/assets/{asset_id}/upscale")
+def upscale_asset_version(
+    asset_id: int, req: UpscaleAssetRequest, session: Session = Depends(get_session)
+) -> dict[str, Any]:
+    """参考图弹窗用：超分角色图 / 场景图 / 分镜图，形成新版本（角色/场景自动设为当前）。"""
+    return board_service.upscale_asset(session, asset_id, req.scale)
+
+
+@router.post("/assets/{asset_id}/crop")
+def crop_asset_image(
+    asset_id: int, req: CropAssetRequest, session: Session = Depends(get_session)
+) -> dict[str, Any]:
+    """参考图弹窗用：按框裁剪角色图 / 场景图 / 分镜图，形成新版本（角色/场景自动设为当前）。"""
+    return board_service.crop_asset(session, asset_id, req.box.model_dump())
 
 
 @router.get("/assets/{asset_id}")
@@ -920,7 +1028,7 @@ def _canvas_node_dto(session: Session, story: Story, node: CanvasNode) -> dict[s
                 "shots": [],
                 "talk": talk_service.talk_view(session, task) if task else None,
                 "clip_asset": _asset_dto(
-                    session, _latest_asset(session, story.id, "CLIP", shot.shot_id)
+                    session, talk_service.current_clip(session, shot)
                 ) if shot else None,
             }
         )
@@ -1140,7 +1248,7 @@ def story_materials(story_id: int, session: Session = Depends(get_session)) -> d
     shots = [s for s in sorted(story.shots, key=lambda x: x.sequence) if not s.abandoned]
     items = []
     for idx, shot in enumerate(shots, start=1):
-        clip = _latest_asset(session, story.id, "CLIP", shot.shot_id)
+        clip = talk_service.current_clip(session, shot)
         items.append(
             {
                 "index": idx,

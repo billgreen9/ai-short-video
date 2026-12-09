@@ -70,7 +70,9 @@ DISPATCH: dict[str, Callable[[Session, Job], Any]] = {
     "AUDIO": lambda s, j: audio_service.synthesize_story_audio(s, j.story_id),
     "AUDIO_ONE": lambda s, j: audio_service.regenerate_shot_audio(s, _pk(j)),
     "BOARD": lambda s, j: board_service.generate_missing_boards(s, j.story_id),
-    "BOARD_ONE": lambda s, j: board_service.generate_board(s, _pk(j), _payload(j).get("note")),
+    "BOARD_ONE": lambda s, j: board_service.generate_board(
+        s, _pk(j), _payload(j).get("note"), size=_payload(j).get("size")
+    ),
     # 画布阶段已下线，NODE_* 仅保留给历史任务
     "NODE_PROMPT": lambda s, j: canvas_service.generate_missing_prompts(s, j.story_id),
     "NODE_PROMPT_ONE": lambda s, j: canvas_service.regenerate_prompt(s, _pk(j)),

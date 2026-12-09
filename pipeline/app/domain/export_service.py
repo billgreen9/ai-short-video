@@ -23,7 +23,7 @@ from ..adapters.storage import download_url, upload_file
 from ..common.errors import InvalidOutput, NotFound
 from ..config import settings
 from ..db.models import Asset, Shot, Story
-from .render_service import _latest_asset
+from . import talk_service
 
 log = logging.getLogger(__name__)
 
@@ -42,7 +42,7 @@ def _clip_assets(session: Session, story: Story) -> list[tuple[Shot, Asset]]:
     for shot in sorted(story.shots, key=lambda x: x.sequence):
         if shot.abandoned:
             continue
-        asset = _latest_asset(session, story.id, "CLIP", "shot", shot.shot_id)
+        asset = talk_service.current_clip(session, shot)
         if asset is None or asset.review_status != "APPROVED":
             missing.append(shot.shot_id)
             continue

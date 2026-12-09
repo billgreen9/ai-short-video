@@ -48,6 +48,10 @@ STATEMENTS: tuple[str, ...] = (
     "ALTER TABLE pl_shot ADD COLUMN IF NOT EXISTS abandoned BOOLEAN NOT NULL DEFAULT FALSE",
     "ALTER TABLE pl_shot ADD COLUMN IF NOT EXISTS reference_refs JSONB NOT NULL DEFAULT '{}'::jsonb",
     "ALTER TABLE pl_shot ADD COLUMN IF NOT EXISTS prompt_mode VARCHAR(16) NOT NULL DEFAULT 'single'",
+    # v5.8：分镜生成尺寸可按镜头自定义（空串=全局 comp_size）
+    "ALTER TABLE pl_shot ADD COLUMN IF NOT EXISTS gen_size VARCHAR(16) NOT NULL DEFAULT ''",
+    # v5.9：分镜视频历史与人工采用（空=取最新 CLIP 版本）
+    "ALTER TABLE pl_shot ADD COLUMN IF NOT EXISTS clip_asset_id BIGINT",
     "UPDATE pl_story SET stage = 'BOARDS' WHERE stage = 'MATERIALS'",
 )
 

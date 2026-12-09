@@ -90,6 +90,25 @@ def latest_for_shot(session: Session, shot: Shot) -> TalkTask | None:
     )
 
 
+def current_clip(session: Session, shot: Shot) -> Asset | None:
+    """该镜头当前采用的分镜视频：人工指定优先，否则最新 CLIP 版本。"""
+    if shot.clip_asset_id:
+        asset = session.get(Asset, shot.clip_asset_id)
+        if asset is not None and asset.asset_type == "CLIP" and asset.ref_id == shot.shot_id:
+            return asset
+    return (
+        session.query(Asset)
+        .filter(
+            Asset.story_id == shot.story_id,
+            Asset.asset_type == "CLIP",
+            Asset.ref_type == "shot",
+            Asset.ref_id == shot.shot_id,
+        )
+        .order_by(Asset.version.desc())
+        .first()
+    )
+
+
 # ---------- 提交数字人 ----------
 
 def _submit_to_dh(task: TalkTask, shot: Shot, story: Story | None) -> str | None:
@@ -299,6 +318,7 @@ def ingest_callback(
     session.add(asset)
     session.flush()
 
+    shot.clip_asset_id = asset.id  # 新成片自动成为该镜头当前视频，旧版本留在历史里
     shot.duration_sec = round(max(float(shot.duration_sec or 0.0), dur), 3)
     task.video_path = dest
     task.video_url = url
@@ -310,6 +330,105 @@ def ingest_callback(
     _sync_node_status(session, task)
     log.info("口型回传完成 task_no=%s asset_id=%s dur=%.2fs", task.task_no, asset.id, dur)
     return task
+
+
+# ---------- 分镜视频历史 ----------
+
+def list_shot_videos(session: Session, shot_pk: int) -> dict:
+    """该镜头全部 CLIP 版本（新→旧）+ 当前采用标记，供历史浮层切换/删除。"""
+    shot = _shot(session, shot_pk)
+    current = current_clip(session, shot)
+    assets = (
+        session.query(Asset)
+        .filter(
+            Asset.story_id == shot.story_id,
+            Asset.asset_type == "CLIP",
+            Asset.ref_type == "shot",
+            Asset.ref_id == shot.shot_id,
+        )
+        .order_by(Asset.version.desc())
+        .all()
+    )
+    items = []
+    for a in assets:
+        params = a.model_params or {}
+        src_id = next((x for x in (a.source_asset_ids or []) if isinstance(x, int)), None)
+        src = session.get(Asset, src_id) if src_id else None
+        if src is not None:
+            source_label = f"主图 v{src.version}" + ("（当前主图）" if shot.current_asset_id == src.id else "")
+        else:
+            source_label = ""
+        items.append({
+            "id": a.id,
+            "version": a.version,
+            "url": a.url or _abs_media(a.file_path),
+            "media_url": _abs_media(a.file_path),
+            "duration_sec": params.get("duration_sec"),
+            "spec": params.get("spec") or "",
+            "task_no": params.get("task_no") or "",
+            "source_asset_id": src.id if src is not None else None,
+            "source_label": source_label,
+            "is_current": bool(current and a.id == current.id),
+            "created_at": a.created_at.isoformat() if a.created_at else None,
+        })
+    return {"shot_id": shot.shot_id, "current": current.id if current else None, "items": items}
+
+
+def adopt_video(session: Session, shot_pk: int, asset_id: int) -> dict:
+    """人工把某个历史版本设为该镜头采用的分镜视频（合成导出按它取片）。"""
+    shot = _shot(session, shot_pk)
+    asset = session.get(Asset, asset_id)
+    if (
+        asset is None
+        or asset.story_id != shot.story_id
+        or asset.asset_type != "CLIP"
+        or asset.ref_type != "shot"
+        or asset.ref_id != shot.shot_id
+    ):
+        raise NotFound(f"分镜视频不存在: {asset_id}")
+    shot.clip_asset_id = asset.id
+    session.commit()
+    return {"shot_id": shot.shot_id, "asset_id": asset.id, "version": asset.version}
+
+
+def delete_videos(session: Session, shot_pk: int, asset_ids: list[int]) -> dict:
+    """删除该镜头的历史成片（记录 + 本地文件）；当前采用的版本整体拒删。"""
+    from ..db.models import Review
+
+    shot = _shot(session, shot_pk)
+    current = current_clip(session, shot)
+    assets: list[Asset] = []
+    for asset_id in dict.fromkeys(asset_ids):
+        asset = session.get(Asset, asset_id)
+        if (
+            asset is None
+            or asset.story_id != shot.story_id
+            or asset.asset_type != "CLIP"
+            or asset.ref_type != "shot"
+            or asset.ref_id != shot.shot_id
+        ):
+            raise InvalidOutput(f"只能删除本镜头的分镜视频: asset {asset_id}")
+        if current is not None and asset.id == current.id:
+            raise InvalidOutput(
+                f"v{asset.version} 是当前采用的分镜视频，先切换成其他版本再删除"
+            )
+        assets.append(asset)
+    for asset in assets:
+        session.query(Review).filter(Review.asset_id == asset.id).delete()
+        path = asset.file_path
+        session.delete(asset)
+        session.flush()
+        if path:
+            try:
+                local = Path(path).resolve()
+                local.relative_to(Path(settings.media_root).resolve())
+                local.unlink(missing_ok=True)
+            except ValueError:
+                pass  # 不在本地素材目录内（如云盘地址），只删数据库记录
+            except OSError:
+                log.warning("删除分镜视频文件失败: %s", path)
+    session.commit()
+    return {"shot_id": shot.shot_id, "deleted": [a.id for a in assets]}
 
 
 # ---------- 视图 ----------

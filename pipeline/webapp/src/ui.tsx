@@ -51,7 +51,7 @@ function inside(a: Element, to: EventTarget | null): boolean {
 
 export function HoverLayer() {
   const [tip, setTip] = useState<{ text: string; left: number; top: number; below: boolean } | null>(null);
-  const [zoom, setZoom] = useState<{ src: string; alt: string; left: number; top: number; w: number; h: number } | null>(null);
+  const [zoom, setZoom] = useState<{ src: string; alt: string; left: number; top: number; w: number; h: number; dim: string } | null>(null);
   const [lb, setLb] = useState<{ src: string; alt: string } | null>(null);
   const tipTimer = useRef<number | undefined>(undefined);
   const zoomTimer = useRef<number | undefined>(undefined);
@@ -112,7 +112,11 @@ export function HoverLayer() {
           const left = Math.min(Math.max(r.left + r.width / 2 - w / 2, 8), Math.max(8, window.innerWidth - w - 8));
           const above = r.top - h - 8 >= 8;
           const top = above ? r.top - h - 8 : Math.min(r.bottom + 8, Math.max(8, window.innerHeight - h - 8));
-          setZoom({ src: img!.currentSrc || img!.src, alt: img!.alt || '', left, top, w, h });
+          const inPicker = !!img!.closest('.ref-cell, .main-cell');
+          setZoom({
+            src: img!.currentSrc || img!.src, alt: img!.alt || '', left, top, w, h,
+            dim: inPicker && img!.naturalWidth && img!.naturalHeight ? `${img!.naturalWidth}×${img!.naturalHeight}` : '',
+          });
         }, 180) as unknown as number;
         return;
       }
@@ -202,6 +206,7 @@ export function HoverLayer() {
           onClick={() => { overZoom.current = false; setZoom(null); setLb({ src: zoom.src, alt: zoom.alt }); }}
         >
           <img src={zoom.src} alt={zoom.alt} />
+          {zoom.dim && <span className="zoom-dim">实际尺寸 {zoom.dim}</span>}
           <span className="zoom-hint">点击看大图</span>
         </div>
       )}

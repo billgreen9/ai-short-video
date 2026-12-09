@@ -81,6 +81,8 @@ export type RefCandidateCell = RefItem & {
   source_shot_id?: string;
   sequence?: number;
   is_main?: boolean;
+  width?: number | null;
+  height?: number | null;
 };
 
 export type RefCandidates = {
@@ -95,10 +97,11 @@ export type RefCandidates = {
 export type MainCandidates = {
   shot_id: string;
   current: number | null;
-  own: { asset_id: number; version: number; caption: string; is_current: boolean; url?: string | null; media_url?: string | null }[];
+  own: { asset_id: number; version: number; caption: string; is_current: boolean; url?: string | null; media_url?: string | null; width?: number | null; height?: number | null }[];
   others: {
     asset_id: number; version: number; source_shot_id: string; sequence: number;
     caption: string; shared: boolean; is_current: boolean; url?: string | null; media_url?: string | null;
+    width?: number | null; height?: number | null;
   }[];
 };
 
@@ -182,6 +185,23 @@ export type TalkTask = {
   updated_at: string | null;
 };
 
+/** 镜头的一条历史成片（CLIP 版本） */
+export type TalkVideo = {
+  id: number;
+  version: number;
+  url: string | null;
+  media_url: string | null;
+  duration_sec: number | null;
+  spec: string;
+  task_no: string;
+  source_asset_id: number | null;
+  source_label: string;
+  is_current: boolean;
+  created_at: string | null;
+};
+
+export type TalkVideos = { shot_id: string; current: number | null; items: TalkVideo[] };
+
 export type Shot = {
   id: number;
   shot_id: string;
@@ -205,6 +225,8 @@ export type Shot = {
   needs_talking: boolean;
   /** 融合图提示词三层 */
   image_prompt: PromptData;
+  /** 人工选的生成尺寸（WxH）；空串=全局默认 */
+  gen_size: string;
   /** 当前生效的参考图（默认角色+场景或人工列表） */
   refs_effective: RefItem[];
   /** 主图共享自其他分镜时的来源 */
@@ -327,12 +349,12 @@ export const api = {
   editShot: (id: number, patch: Record<string, unknown>) => put<Shot>(`/shots/${id}/edit`, patch),
   regenCharacter: (id: number, note?: string) => post(`/characters/${id}/regenerate`, { note }),
   regenScene: (id: number, note?: string) => post(`/scenes/${id}/regenerate`, { note }),
-  regenShot: (id: number, note?: string) => post(`/shots/${id}/regenerate`, { note }),
+  regenShot: (id: number, note?: string, size?: string) => post(`/shots/${id}/regenerate`, { note, size }),
   regenAudio: (id: number) => post(`/shots/${id}/audio/regenerate`),
   renderClips: (storyId: number) => post(`/stories/${storyId}/render`),
 
   /* ---- 提示词三层（元提示词 → 中/英 → 图片） ---- */
-  savePrompt: (kind: PromptKind, id: number, patch: PromptData) =>
+  savePrompt: (kind: PromptKind, id: number, patch: PromptData & { size?: string }) =>
     put<PromptData>(`/${kind}s/${id}/prompt`, patch),
   genPrompt: (kind: PromptKind, id: number, meta?: string) =>
     post<PromptData>(`/${kind}s/${id}/prompt/generate`, { meta }),
@@ -347,7 +369,30 @@ export const api = {
   refCandidates: (id: number) => call<RefCandidates>(`/shots/${id}/ref-candidates`),
   mainCandidates: (id: number) => call<MainCandidates>(`/shots/${id}/main-candidates`),
   setShotMain: (id: number, assetId: number) => post<Shot>(`/shots/${id}/main`, { asset_id: assetId }),
+  deleteShotVersions: (id: number, assetIds: number[]) =>
+    post<{ shot_id: string; deleted: number[] }>(`/shots/${id}/versions/delete`, { asset_ids: assetIds }),
+  upscaleShotVersion: (id: number, assetId: number, scale = 4) =>
+    post<{ shot_id: string; asset_id: number; version: number; from_version: number; size: string; model: string }>(
+      `/shots/${id}/versions/upscale`, { asset_id: assetId, scale },
+    ),
+  upscaleAsset: (assetId: number, scale = 4) =>
+    post<{ asset_id: number; kind: 'CHARACTER' | 'SCENE' | 'BOARD'; version: number; from_version: number; size: string; model: string }>(
+      `/assets/${assetId}/upscale`, { scale },
+    ),
+  cropShotVersion: (id: number, assetId: number, box: Box) =>
+    post<{ shot_id: string; asset_id: number; version: number; from_version: number; size: string }>(
+      `/shots/${id}/versions/crop`, { asset_id: assetId, box },
+    ),
+  cropAsset: (assetId: number, box: Box) =>
+    post<{ asset_id: number; kind: 'CHARACTER' | 'SCENE' | 'BOARD'; version: number; from_version: number; size: string }>(
+      `/assets/${assetId}/crop`, { box },
+    ),
   abandonShot: (id: number, abandoned: boolean) => post<Shot>(`/shots/${id}/abandon`, { abandoned }),
+  talkVideos: (shotId: number) => call<TalkVideos>(`/shots/${shotId}/talk-videos`),
+  adoptTalkVideo: (shotId: number, assetId: number) =>
+    post<{ shot_id: string; asset_id: number; version: number }>(`/shots/${shotId}/talk-videos/adopt`, { asset_id: assetId }),
+  deleteTalkVideos: (shotId: number, assetIds: number[]) =>
+    post<{ shot_id: string; deleted: number[] }>(`/shots/${shotId}/talk-videos/delete`, { asset_ids: assetIds }),
   promptDraft: (id: number, payload: { zh?: string }) =>
     post<PromptData>(`/shots/${id}/prompt/draft`, payload),
   compose: (storyId: number) => post<{ queued: Job[] }>(`/stories/${storyId}/compose`),

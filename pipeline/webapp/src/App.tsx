@@ -202,13 +202,23 @@ export default function App() {
               <div className="joblist" style={{ marginTop: 10 }}>
                 {data.jobs.length === 0 && <div className="dim small">本阶段暂无任务</div>}
                 {data.jobs.slice(0, 40).map((j) => (
-                  <div key={j.id} className="job" title={j.error || JSON.stringify(j.result)}>
+                  <div key={j.id} className="job" title={`${j.kind}${j.ref_id ? ` #${j.ref_id}` : ''} · 尝试 ${j.attempts}/${j.max_attempts}${j.priority === 0 ? ' · 人工插队' : ''}${j.error ? ` · ${j.error}` : ''}`}>
                     <Chip kind={statusKind(j.status)}>{cn(j.status)}</Chip>
                     <span className="mono">{j.kind}</span>
                     <span className="who">{j.ref_id ? `#${j.ref_id}` : ''}</span>
                     <span style={{ flex: 1 }} />
                     {j.priority === 0 && <Chip kind="warn" title="人工重生成，插队优先执行">插队</Chip>}
                     <span className="dim mono">{j.attempts}/{j.max_attempts}</span>
+                    {j.status === 'QUEUED' && j.group === 'image' && (
+                      <button
+                        className="ghost"
+                        style={{ fontSize: 11, padding: '1px 7px' }}
+                        title="取消这个排队中的生成图任务；执行中/已完成的不受影响"
+                        onClick={() => run(() => api.cancelJob(j.id), '已取消排队中的出图任务').then(refreshAll)}
+                      >
+                        ✕
+                      </button>
+                    )}
                   </div>
                 ))}
               </div>

@@ -196,6 +196,8 @@ class Settings:
     # ---- 模型工作目录（ToolRunner 探活 / 自启用）----
     flux_home: str = str(Path.home() / "tools" / "Flux2Klein")
     qwen_image_home: str = str(Path.home() / "tools" / "qwen-image2.1")
+    upscale_home: str = str(Path.home() / "tools" / "RealESRGAN-ncnn-vulkan")
+    upscale_timeout: int = 300
     rembg_venv_python: str = str(Path.home() / "tools" / "rembg" / ".venv" / "bin" / "python")
     rembg_model: str = "birefnet-general"
     rembg_model_dir: str = str(Path.home() / "tools" / "rembg" / "models")
@@ -319,6 +321,8 @@ def load_settings() -> Settings:
         post_roll=_env_float("POST_ROLL", Settings.post_roll),
         flux_home=_env("FLUX_SERVICE_HOME", Settings.flux_home),
         qwen_image_home=_env("IMAGE_SERVICE_HOME", Settings.qwen_image_home),
+        upscale_home=_env("UPSCALE_HOME", Settings.upscale_home),
+        upscale_timeout=_env_int("UPSCALE_TIMEOUT", Settings.upscale_timeout),
         render_width=_env_int("RENDER_WIDTH", vw),
         render_height=_env_int("RENDER_HEIGHT", vh),
         subtitle_enabled=_env_bool("SUBTITLE_ENABLED", Settings.subtitle_enabled),
